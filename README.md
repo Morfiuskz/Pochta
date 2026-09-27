@@ -1,5 +1,8 @@
 # Почта
 
+[![Release](https://img.shields.io/github/v/release/Morfiuskz/Pochta?style=flat-square&label=release)](https://github.com/Morfiuskz/Pochta/releases/latest)
+[![Installer downloads](https://img.shields.io/github/downloads/Morfiuskz/Pochta/v0.1.0/Pochta_0.1.0_x64-setup.exe?style=flat-square&label=installer%20downloads)](https://github.com/Morfiuskz/Pochta/releases/tag/v0.1.0)
+
 **Modern, privacy-focused desktop email client for Windows.**
 
 «Почта» — открытый настольный почтовый клиент с тёмным трёхколоночным интерфейсом, объединённым входящим и поддержкой нескольких аккаунтов. Приложение работает напрямую с почтовыми провайдерами по IMAP/SMTP и хранит кэш писем локально на устройстве.
