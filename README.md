@@ -55,11 +55,11 @@
 
 ## Screenshots
 
-Скриншоты будут опубликованы вместе с первым публичным релизом. Каталог для них подготовлен в `docs/screenshots/`; отсутствующие изображения намеренно не подключены к README.
+Скриншоты интерфейса пока не опубликованы. Каталог для них подготовлен в `docs/screenshots/`; отсутствующие изображения намеренно не подключены к README.
 
 ## Download
 
-v0.1.0 уже опубликован. Выпуск **v0.1.1** добавляет пользовательские папки и улучшения чтения писем. Windows installer и `SHA256SUMS.txt` доступны в [GitHub Releases](https://github.com/Morfiuskz/Pochta/releases/latest) после успешного tag workflow. Состояние публикации: [STATUS.md](docs/STATUS.md).
+v0.1.0 уже опубликован. Актуальный релиз — [**v0.1.1**](https://github.com/Morfiuskz/Pochta/releases/tag/v0.1.1), он добавляет пользовательские папки и улучшения чтения писем. Windows installer и `SHA256SUMS.txt` опубликованы в [GitHub Releases](https://github.com/Morfiuskz/Pochta/releases/latest). Состояние публикации: [STATUS.md](docs/STATUS.md).
 
 Имя нового asset — `Pochta_0.1.1_x64-setup.exe`. Installer не имеет цифровой подписи. EXE не хранится в Git.
 
@@ -111,7 +111,7 @@ npm run tauri build
 
 ## Roadmap
 
-v0.1.1 подготовлен к публикации через tag workflow. Следующие задачи — подгрузка старых писем, Microsoft OAuth, улучшения MIME/CID и опциональная подпись installer.
+v0.1.1 опубликован через tag workflow. Следующие задачи — подгрузка старых писем, Microsoft OAuth, улучшения MIME/CID и опциональная подпись installer.
 
 Актуальный checklist: [docs/ROADMAP.md](docs/ROADMAP.md).
 

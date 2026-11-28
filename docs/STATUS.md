@@ -1,6 +1,6 @@
 # Статус проекта
 
-Дата: 2026-11-28. v0.1.0 опубликован. Подготовлен выпуск **v0.1.1**; CI/release пока ожидаются. Основная среда разработки и ручного тестирования — Windows 10/11.
+Дата: 2026-11-28. v0.1.0 опубликован. Опубликован выпуск [**v0.1.1**](https://github.com/Morfiuskz/Pochta/releases/tag/v0.1.1); Windows CI и tag/release workflow успешны. Основная среда разработки и ручного тестирования — Windows 10/11.
 
 ## Работает сейчас
 
@@ -66,4 +66,15 @@ GitHub Release v0.1.0 опубликован. До публикации installe
 - Для OAuth-аккаунтов есть «Войти снова» в меню и прямое действие у ошибки; после успеха ошибка очищается и запускается sync.
 - Версия desktop metadata 0.1.1, identifier и keyring service com.morfius.mail сохранены. Миграция БД и намеренное удаление данных/credentials не выполняются. Обновление installer поверх v0.1.0 пока не проверено вручную.
 - Workflow: обычный main/PR CI и отдельная публикация при tag v*._._ после Windows checks/build; NSIS EXE + SHA256SUMS.txt.
-- Локальная validation успешна: frontend typecheck/lint/build, 5 Vitest; Rust fmt/check/Clippy, 14 тестов (включая incremental/custom mailbox fixture). Windows CI и release ожидаются. Live-проверка custom folders у Gmail/Яндекс/Mail/custom-domain требует реальных аккаунтов; протокольные fixtures проверяют общий IMAP flow.
+- Локальная validation успешна: frontend typecheck/lint/build, 5 Vitest; Rust fmt/check/Clippy, 14 тестов (включая incremental/custom mailbox fixture). Windows CI и release успешны. Live-проверка custom folders у Gmail/Яндекс/Mail/custom-domain требует реальных аккаунтов; протокольные fixtures проверяют общий IMAP flow.
+
+## Результат публикации v0.1.1
+
+- Основа после fetch/fast-forward: `3d3fb537e6a3becc4f1c75ff85090cbb97b4271e`.
+- Release commit/tag: `af4088dcf45c936edbf523ab41d6af13d19cfef4` / `v0.1.1`.
+- [Windows CI main](https://github.com/Morfiuskz/Pochta/actions/runs/46121145974): успешно.
+- [Windows tag build + GitHub Release](https://github.com/Morfiuskz/Pochta/actions/runs/46122861657): обе задачи успешны; frontend checks/build, Rust fmt/tests/Clippy, production NSIS, upload.
+- Installer: [Pochta_0.1.1_x64-setup.exe](https://github.com/Morfiuskz/Pochta/releases/download/v0.1.1/Pochta_0.1.1_x64-setup.exe), 4 063 707 байт.
+- [SHA256SUMS.txt](https://github.com/Morfiuskz/Pochta/releases/download/v0.1.1/SHA256SUMS.txt): `19ce693e7114f3cb5b6ea341574661ec53f72526ced37f4d9e5aa2394521be52`.
+- Оба asset скачаны после публикации; SHA-256 локального installer совпадает с checksum и GitHub asset digest. Локальная копия: `artifacts/v0.1.1/` (исключена из Git).
+- Native Windows install/upgrade и реальные custom folders разных провайдеров в этой MacBook-сессии не проверялись. Это остаётся ручным checklist, а не заявленным результатом CI.

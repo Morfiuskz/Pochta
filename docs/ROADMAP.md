@@ -32,5 +32,5 @@
 - [x] Вложения перед телом письма.
 - [x] Прямое действие повторного OAuth-входа.
 - [x] Tag workflow: Windows NSIS + GitHub Release + SHA256SUMS.
-- [ ] Успешная CI-сборка и публикация v0.1.1.
+- [x] Успешная CI-сборка и публикация [v0.1.1](https://github.com/Morfiuskz/Pochta/releases/tag/v0.1.1).
 - [ ] Live-проверка Gmail labels, Яндекс/Mail custom folders и custom-domain сервера; обновление v0.1.0 → v0.1.1 на Windows.
