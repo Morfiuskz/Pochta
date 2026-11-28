@@ -99,7 +99,7 @@ pub struct SyncProgress {
 }
 pub enum Job<'a> {
     Test,
-    Sync(&'a Path, &'a dyn Fn(SyncProgress)),
+    Sync(&'a Path, &'a dyn Fn(SyncProgress), Option<&'a str>),
     Action(&'a Path, &'a str, &'a str),
     Append(&'a [u8]),
 }
@@ -183,35 +183,72 @@ fn login_run<T: Read + Write>(
     let _ = s.logout();
     result
 }
+// Keep the wire name for SELECT/cache keys; decode modified UTF-7 only for display.
+pub fn mailbox_display_name(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 1..];
+        let Some(end) = rest.find('-') else {
+            out.push('&');
+            out.push_str(rest);
+            return out;
+        };
+        let part = &rest[..end];
+        if part.is_empty() {
+            out.push('&');
+        } else {
+            let decoded =
+                base64::engine::general_purpose::STANDARD_NO_PAD.decode(part.replace(',', "/"));
+            let text = decoded.ok().filter(|b| b.len() % 2 == 0).and_then(|b| {
+                String::from_utf16(
+                    &b.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_be_bytes(*c))
+                        .collect::<Vec<_>>(),
+                )
+                .ok()
+            });
+            if let Some(text) = text {
+                out.push_str(&text);
+            } else {
+                out.push('&');
+                out.push_str(part);
+                out.push('-');
+            }
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
 pub fn folder_kind(name: &str, attributes: &str) -> String {
-    let n = name.to_lowercase();
+    let n = mailbox_display_name(name).to_lowercase();
     let at = attributes.to_lowercase();
     if n == "inbox" {
-        "inbox"
-    } else if at.contains("sent")
-        || ["sent", "sent items", "sent messages", "отправленные"]
-            .iter()
-            .any(|x| n.ends_with(x))
-    {
-        "sent"
-    } else if at.contains("trash")
-        || ["trash", "deleted items", "deleted messages", "корзина"]
-            .iter()
-            .any(|x| n.ends_with(x))
-    {
-        "trash"
-    } else if at.contains("junk")
-        || ["spam", "junk", "junk e-mail", "спам"]
-            .iter()
-            .any(|x| n.ends_with(x))
-    {
-        "spam"
-    } else if at.contains("draft") || n.ends_with("drafts") || n.ends_with("черновики") {
-        "drafts"
-    } else if at.contains("archive") || n.ends_with("archive") || n.ends_with("архив") {
-        "archive"
-    } else {
-        "other"
+        return "inbox".into();
+    }
+    // SPECIAL-USE wins over localized/fallback names.
+    for (flag, kind) in [
+        ("sent", "sent"),
+        ("trash", "trash"),
+        ("junk", "spam"),
+        ("draft", "drafts"),
+        ("archive", "archive"),
+    ] {
+        if at.contains(flag) {
+            return kind.into();
+        }
+    }
+    match n.as_str() {
+        "sent" | "sent items" | "sent messages" | "отправленные" => "sent",
+        "trash" | "deleted items" | "deleted messages" | "корзина" => "trash",
+        "spam" | "junk" | "junk e-mail" | "спам" => "spam",
+        "drafts" | "черновики" => "drafts",
+        "archive" | "архив" => "archive",
+        _ => "other",
     }
     .into()
 }
@@ -238,14 +275,20 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
             s.noop().map_err(imap_error)?;
             Ok("IMAP подключён".into())
         }
-        Job::Sync(path, on_progress) => {
+        Job::Sync(path, on_progress, mailbox) => {
             let mut c = db::open(path)?;
             let mut prepared = Vec::new();
             let mut new_total = 0;
             let mut sync_folders = folders(s)?;
             sync_folders.sort_by_key(|(_, kind)| if kind == "inbox" { 0 } else { 1 });
+            db::reconcile_folders(&mut c, &a.id, &sync_folders)?;
+            if let Some(name) = mailbox {
+                if !sync_folders.iter().any(|(f, _)| f == name) {
+                    return Err("Папка больше недоступна на сервере. Обновите список папок".into());
+                }
+            }
             for (folder, kind) in sync_folders {
-                if kind == "other" {
+                if mailbox.is_some_and(|name| name != folder) {
                     continue;
                 }
                 let mb = s.select(&folder).map_err(imap_error)?;
@@ -743,6 +786,17 @@ mod tests {
         assert_eq!(folder_kind("INBOX", ""), "inbox");
         assert_eq!(folder_kind("Deleted Items", ""), "trash");
         assert_eq!(folder_kind("Projects", ""), "other");
+        assert_eq!(folder_kind("Projects/Sent", ""), "other");
+        assert_eq!(folder_kind("Корзина", "Sent"), "sent");
+        assert_eq!(folder_kind("[Gmail]/All Mail", "All"), "other");
+        assert_eq!(folder_kind("Yandex/Работа", ""), "other");
+        assert_eq!(folder_kind("Mail.ru.Работа", ""), "other");
+        assert_eq!(
+            mailbox_display_name("&BCAEMAQxBD4EQgQw-/2026"),
+            "Работа/2026"
+        );
+        assert_eq!(mailbox_display_name("Work &- Home"), "Work & Home");
+        assert_eq!(mailbox_display_name("Работа.Проект"), "Работа.Проект");
     }
     #[test]
     fn mime_parsing() {

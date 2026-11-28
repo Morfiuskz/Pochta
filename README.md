@@ -1,7 +1,7 @@
 # Почта
 
 [![Release](https://img.shields.io/github/v/release/Morfiuskz/Pochta?style=flat-square&label=release)](https://github.com/Morfiuskz/Pochta/releases/latest)
-[![Installer downloads](https://img.shields.io/github/downloads/Morfiuskz/Pochta/v0.1.0/Pochta_0.1.0_x64-setup.exe?style=flat-square&label=installer%20downloads)](https://github.com/Morfiuskz/Pochta/releases/tag/v0.1.0)
+[![Installer downloads](https://img.shields.io/github/downloads/Morfiuskz/Pochta/total?style=flat-square&label=installer%20downloads)](https://github.com/Morfiuskz/Pochta/releases/latest)
 
 **Modern, privacy-focused desktop email client for Windows.**
 
@@ -19,6 +19,8 @@
 - получение, просмотр, отправка и сохранение вложений;
 - статусы прочитано/не прочитано, пометка звездой и перенос в корзину;
 - локальный SQLite-кэш и полнотекстовый поиск;
+- пользовательские и вложенные IMAP-папки выбранного аккаунта, включая Unicode;
+- incremental sync без повторной загрузки cached bodies, с обновлением флагов и UIDVALIDITY;
 - progressive sync: первые 50 писем появляются быстро, затем список догружается до лимита 200;
 - локальная сортировка по дате и отправителю;
 - изменяемая ширина трёх колонок с сохранением настройки;
@@ -29,15 +31,15 @@
 
 ## Supported providers
 
-| Провайдер | Поддержка |
-| --- | --- |
-| Яндекс / Яндекс 360 | OAuth, IMAP/SMTP XOAUTH2; для custom domain возможен ручной выбор провайдера |
-| Gmail / Google | OAuth, IMAP/SMTP XOAUTH2 |
-| Mail.ru | OAuth через развёрнутый HTTPS broker, IMAP/SMTP XOAUTH2 |
+| Провайдер                     | Поддержка                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------- |
+| Яндекс / Яндекс 360           | OAuth, IMAP/SMTP XOAUTH2; для custom domain возможен ручной выбор провайдера                      |
+| Gmail / Google                | OAuth, IMAP/SMTP XOAUTH2                                                                          |
+| Mail.ru                       | OAuth через развёрнутый HTTPS broker, IMAP/SMTP XOAUTH2                                           |
 | VK WorkSpace / custom domains | Ручная настройка и пароль приложения; OAuth публично не заявляется без официального подтверждения |
-| iCloud Mail | Ручная настройка с паролем приложения, где это разрешено провайдером |
-| Другие IMAP/SMTP-сервисы | Автоконфигурация через Thunderbird ISPDB либо ручные параметры |
-| Outlook / Microsoft | Пока не реализовано: требуется Microsoft OAuth |
+| iCloud Mail                   | Ручная настройка с паролем приложения, где это разрешено провайдером                              |
+| Другие IMAP/SMTP-сервисы      | Автоконфигурация через Thunderbird ISPDB либо ручные параметры                                    |
+| Outlook / Microsoft           | Пока не реализовано: требуется Microsoft OAuth                                                    |
 
 Подробности регистрации OAuth-приложений и локальной конфигурации владельца сборки: [docs/OAUTH.md](docs/OAUTH.md).
 
@@ -57,9 +59,9 @@
 
 ## Download
 
-Windows installer распространяется только через [GitHub Releases](https://github.com/Morfiuskz/Pochta/releases) и не хранится в Git. После публикации первого релиза актуальной версией станет **v0.1.0**; исходный код останется доступен в этом репозитории.
+v0.1.0 уже опубликован. Выпуск **v0.1.1** добавляет пользовательские папки и улучшения чтения писем. Windows installer и `SHA256SUMS.txt` доступны в [GitHub Releases](https://github.com/Morfiuskz/Pochta/releases/latest) после успешного tag workflow. Состояние публикации: [STATUS.md](docs/STATUS.md).
 
-Пока release отсутствует, приложение можно собрать из исходного кода по инструкции ниже. Первая версия installer не будет иметь цифровой подписи, поэтому Windows может показать предупреждение SmartScreen.
+Имя нового asset — `Pochta_0.1.1_x64-setup.exe`. Installer не имеет цифровой подписи. EXE не хранится в Git.
 
 ## Development
 
@@ -100,16 +102,16 @@ npm run tauri build
 - За один проход загружается до 200 последних писем каждой папки; pagination старой почты ещё нет.
 - Письма больше 25 МБ пропускаются, суммарный размер отправляемых вложений ограничен 20 МБ.
 - Поиск работает только по локально загруженным письмам и возвращает до 1000 результатов.
-- Нет push/IDLE, группировки цепочек, редактирования серверных черновиков, custom folder mapping и окончательного удаления.
+- Нет push/IDLE, группировки цепочек, редактирования серверных черновиков, создания/переименования серверных папок и окончательного удаления.
 - Поддержка CID-изображений ограничена; активные ссылки и remote content намеренно ограничены.
 - Локальный SQLite-кэш писем не зашифрован дополнительно.
 - Microsoft OAuth ещё не реализован.
 - Google OAuth остаётся в режиме Testing до подготовки публичного consent/verification; входят только добавленные Test users.
-- Windows installer v0.1.0 планируется без code signing.
+- Windows installer распространяется без code signing.
 
 ## Roadmap
 
-Ближайшая цель — публичный Windows release v0.1.0: чистая release-сборка, ручная проверка installer, скриншоты и публикация GitHub Release. Затем планируются подгрузка старых писем, Microsoft OAuth, улучшения MIME/CID и опциональная подпись installer.
+v0.1.1 подготовлен к публикации через tag workflow. Следующие задачи — подгрузка старых писем, Microsoft OAuth, улучшения MIME/CID и опциональная подпись installer.
 
 Актуальный checklist: [docs/ROADMAP.md](docs/ROADMAP.md).
 

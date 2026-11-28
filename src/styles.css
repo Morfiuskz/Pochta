@@ -1568,3 +1568,32 @@ svg.starred {
 .onboarding-fields .security-note {
   line-height: 1.6;
 }
+
+.server-folders {
+  overflow-y: auto;
+  flex: 0 1 220px;
+  min-height: 60px;
+  padding: 12px 16px;
+  border-top: 1px solid #292d3d;
+}
+.server-folders .section-label {
+  display: block;
+  margin: 0 8px 10px;
+}
+.server-folders .nav-item {
+  width: 100%;
+  font-size: 12px;
+}
+.server-folders .nav-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.server-folders small {
+  color: #8d93a8;
+  font-size: 11px;
+}
+.message-content > .attachments {
+  margin-top: 20px;
+  margin-bottom: 24px;
+}

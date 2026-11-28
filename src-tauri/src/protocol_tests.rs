@@ -38,7 +38,7 @@ fn imap_sync_flags_delete_and_empty_folder() {
     let a = account(listener.local_addr().unwrap().port());
     let server = thread::spawn(move || {
         let mut commands = Vec::new();
-        for _ in 0..3 {
+        for session in 0..5 {
             let (mut socket, _) = listener.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -57,9 +57,16 @@ fn imap_sync_flags_delete_and_empty_folder() {
                 let response = if cmd.starts_with("LOGIN ") {
                     format!("{tag} OK logged in\r\n")
                 } else if cmd.starts_with("LIST ") {
-                    format!("* LIST () \"/\" \"INBOX\"\r\n* LIST (\\Trash) \"/\" \"Trash\"\r\n{tag} OK list\r\n")
+                    format!("* LIST () \"/\" \"INBOX\"\r\n* LIST (\\Trash) \"/\" \"Trash\"\r\n* LIST () \".\" \"Projects.2026\"\r\n* LIST (\\Noselect) \".\" \"Projects\"\r\n{tag} OK list\r\n")
                 } else if cmd.starts_with("SELECT ") {
-                    empty = cmd.contains("Trash");
+                    empty =
+                        cmd.contains("Trash") || (session == 2 && cmd.contains("Projects.2026"));
+                    if session == 1 || session == 2 {
+                        assert!(
+                            cmd.contains("Projects.2026"),
+                            "target sync must select only the requested mailbox"
+                        );
+                    }
                     format!("* FLAGS (\\Seen \\Flagged \\Deleted)\r\n* {} EXISTS\r\n* OK [UIDVALIDITY 42] valid\r\n{tag} OK selected\r\n",if empty{0}else{1})
                 } else if cmd.starts_with("UID SEARCH") {
                     format!(
@@ -78,7 +85,7 @@ fn imap_sync_flags_delete_and_empty_folder() {
                     )
                 } else if cmd.starts_with("UID FETCH") {
                     assert!(!empty, "must not fetch an empty folder");
-                    format!("* 1 FETCH (UID 7 FLAGS ())\r\n{tag} OK flags\r\n")
+                    format!("* 1 FETCH (UID 7 FLAGS (\\Seen \\Flagged))\r\n{tag} OK flags\r\n")
                 } else if cmd.starts_with("UID STORE") {
                     format!("{tag} OK stored\r\n")
                 } else if cmd == "CAPABILITY" {
@@ -102,7 +109,33 @@ fn imap_sync_flags_delete_and_empty_folder() {
     let mut c = db::open(&path).unwrap();
     db::save_account(&mut c, &a).unwrap();
     let progress = |_| {};
-    mail::run(&a, "fixture-password", mail::Job::Sync(&path, &progress)).unwrap();
+    mail::run(
+        &a,
+        "fixture-password",
+        mail::Job::Sync(&path, &progress, None),
+    )
+    .unwrap();
+    let custom_id = "fixture:Projects.2026:42:7";
+    assert_eq!(db::message(&c, custom_id).unwrap().kind, "other");
+    assert!(db::mailboxes(&c, &a.id)
+        .unwrap()
+        .iter()
+        .any(|m| m.name == "Projects.2026"));
+    mail::run(
+        &a,
+        "fixture-password",
+        mail::Job::Sync(&path, &progress, Some("Projects.2026")),
+    )
+    .unwrap();
+    let custom = db::message(&c, custom_id).unwrap();
+    assert!(custom.read && custom.starred);
+    mail::run(
+        &a,
+        "fixture-password",
+        mail::Job::Sync(&path, &progress, Some("Projects.2026")),
+    )
+    .unwrap();
+    assert!(db::message(&c, custom_id).is_err());
     let id = "fixture:INBOX:42:7";
     let m = db::message(&c, id).unwrap();
     assert_eq!(m.text, "Hello from IMAP");
@@ -119,6 +152,14 @@ fn imap_sync_flags_delete_and_empty_folder() {
     let commands = server.join().unwrap();
     assert!(commands.iter().any(|c| c.starts_with("UID MOVE")));
     assert!(!commands.iter().any(|c| c == "EXPUNGE"));
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.contains("BODY.PEEK[]"))
+            .count(),
+        2,
+        "cached bodies must not download again"
+    );
     drop(c);
     std::fs::remove_file(path).unwrap();
 }

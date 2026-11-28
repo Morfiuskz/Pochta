@@ -107,6 +107,10 @@ fn list_accounts(state: tauri::State<State>) -> Result<Vec<Account>> {
     db::accounts(&db::open(&state.path)?)
 }
 #[tauri::command]
+fn list_mailboxes(state: tauri::State<State>, account_id: String) -> Result<Vec<Mailbox>> {
+    db::mailboxes(&db::open(&state.path)?, &account_id)
+}
+#[tauri::command]
 fn list_messages(state: tauri::State<State>, query: Query) -> Result<Vec<Summary>> {
     db::list(&db::open(&state.path)?, query)
 }
@@ -289,6 +293,7 @@ async fn sync_account(
     state: tauri::State<'_, State>,
     id: String,
     on_progress: tauri::ipc::Channel<mail::SyncProgress>,
+    mailbox: Option<String>,
 ) -> Result<String> {
     work(state.inner().clone(), move |path| {
         let a = db::account(&db::open(path)?, &id)?;
@@ -301,7 +306,7 @@ async fn sync_account(
         mail::run(
             &a,
             &oauth::credential(&a, "imap")?,
-            mail::Job::Sync(path, &progress),
+            mail::Job::Sync(path, &progress, mailbox.as_deref()),
         )
     })
     .await
@@ -452,6 +457,7 @@ pub fn run() {
             connect_oauth,
             list_accounts,
             list_messages,
+            list_mailboxes,
             get_message,
             save_account,
             account_action,

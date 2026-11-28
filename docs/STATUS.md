@@ -1,6 +1,6 @@
 # Статус проекта
 
-Дата: 2026-09-25. «Почта» готовится к первому публичному Windows release **v0.1.0**. Основная среда разработки и ручного тестирования — Windows 10/11.
+Дата: 2026-11-28. v0.1.0 опубликован. Подготовлен выпуск **v0.1.1**; CI/release пока ожидаются. Основная среда разработки и ручного тестирования — Windows 10/11.
 
 ## Работает сейчас
 
@@ -46,18 +46,24 @@
 - Installer не подписан, как и запланировано для первого релиза.
 - Rust предупредил о future incompatibility зависимости `imap-proto 0.10.2`; также linker сообщил о штатном создании import library. Сборку эти предупреждения не прервали.
 
-GitHub Release пока не создан. До публикации installer нужно вручную проверить на чистой Windows 10/11 x64: установку и SmartScreen, имя/иконку/ярлыки, первый и повторный запуск, сохранение данных и credentials с identifier `com.morfius.mail`, OAuth Яндекс/Google/Mail.ru, IMAP sync, SMTP send, вложения, обновление поверх прежней установки и удаление приложения.
+GitHub Release v0.1.0 опубликован. До публикации installer нужно вручную проверить на чистой Windows 10/11 x64: установку и SmartScreen, имя/иконку/ярлыки, первый и повторный запуск, сохранение данных и credentials с identifier `com.morfius.mail`, OAuth Яндекс/Google/Mail.ru, IMAP sync, SMTP send, вложения, обновление поверх прежней установки и удаление приложения.
 
 ## Ограничения v0.1.0
 
 - До 200 последних писем на папку за проход; подгрузки более старой почты пока нет.
 - Письма больше 25 МБ пропускаются; отправляемые вложения ограничены суммарно 20 МБ.
 - Поиск работает по локальному кэшу и возвращает до 1000 результатов.
-- Нет push/IDLE, thread grouping, custom folder mapping, редактирования серверных drafts и окончательного удаления.
+- Нет push/IDLE, thread grouping, редактирования серверных drafts и окончательного удаления.
 - Кэш писем не имеет дополнительного шифрования поверх защиты ОС.
 - Google scope `https://mail.google.com/` требует подготовки публичного consent и проверки требований verification.
-- Первый Windows installer планируется без цифровой подписи.
+- Windows installer без цифровой подписи.
 
-## До публичного release
+## v0.1.1
 
-Остаются чистая Windows release-сборка, ручной тест installer, скриншоты, финальный просмотр публичных страниц, публикация GitHub Release v0.1.0 и подготовка Google OAuth к внешним пользователям. Checklist ведётся в [ROADMAP.md](ROADMAP.md).
+- Получение всех selectable IMAP-папок, включая пользовательские/вложенные; SPECIAL-USE в приоритете, modified UTF-7/Unicode отображается в UI. Папки доступны под выбранным аккаунтом.
+- Выбор папки запускает прежний incremental sync только соответствующего mailbox; account/mailbox/UIDVALIDITY/UID изолированы. Cache bodies не скачиваются повторно, flags и исчезнувшие UID обновляются.
+- Вложения показаны после metadata и перед телом письма; save dialog/MIME/security не менялись.
+- Для OAuth-аккаунтов есть «Войти снова» в меню и прямое действие у ошибки; после успеха ошибка очищается и запускается sync.
+- Версия desktop metadata 0.1.1, identifier и keyring service com.morfius.mail сохранены. Миграция БД и намеренное удаление данных/credentials не выполняются. Обновление installer поверх v0.1.0 пока не проверено вручную.
+- Workflow: обычный main/PR CI и отдельная публикация при tag v*._._ после Windows checks/build; NSIS EXE + SHA256SUMS.txt.
+- Локальная validation успешна: frontend typecheck/lint/build, 5 Vitest; Rust fmt/check/Clippy, 14 тестов (включая incremental/custom mailbox fixture). Windows CI и release ожидаются. Live-проверка custom folders у Gmail/Яндекс/Mail/custom-domain требует реальных аккаунтов; протокольные fixtures проверяют общий IMAP flow.

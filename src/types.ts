@@ -77,8 +77,15 @@ export interface Compose {
   references: string;
 }
 export interface Query {
+  mailbox?: string;
   accountId: string;
   folder: string;
   filter: string;
   search: string;
+}
+
+export interface Mailbox {
+  name: string;
+  displayName: string;
+  kind: string;
 }

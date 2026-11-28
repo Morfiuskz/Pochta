@@ -5,7 +5,14 @@ export async function api<T>(
   args?: Record<string, unknown>,
 ): Promise<T> {
   if (!desktop) {
-    if (["list_accounts", "list_messages", "list_drafts"].includes(command))
+    if (
+      [
+        "list_accounts",
+        "list_messages",
+        "list_drafts",
+        "list_mailboxes",
+      ].includes(command)
+    )
       return [] as T;
     if (command === "get_ui") return "{}" as T;
     if (command === "save_ui") return undefined as T;

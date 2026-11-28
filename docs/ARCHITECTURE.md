@@ -17,3 +17,9 @@ React (`src/`) → типизированные payload Tauri commands (`src-tau
 - `oauth.rs`: PKCE S256/state, системный браузер, ограниченный loopback callback, токены в vault, refresh через broker. OAuth не передаёт токены через IPC. Серверы XOAUTH2 ограничены конкретным provider.
 - Account.auth с serde default Password сохраняет совместимость старых JSON в SQLite; schema migration не нужна. Identifier, keyring service и пути данных сохранены при переименовании в «Почта».
 - Сохранение соединения проверяет IMAP и SMTP до записи аккаунта; ожидание browser OAuth не блокирует синхронизацию. Настройка и ограничения: [OAUTH.md](OAUTH.md).
+
+## Папки v0.1.1
+
+LIST `*` получает все selectable mailboxes (NoSelect исключается). Полное серверное имя сохраняет любой delimiter и вложенность. SPECIAL-USE определяет стандартный kind; прочие — other. Modified UTF-7 декодируется только для отображения, UTF-8 имена сохраняются. Inventory хранится в существующей folders без migration; исчезнувшие папки и их cache очищаются после успешного LIST.
+
+Команда list_mailboxes возвращает папки выбранного аккаунта. Query.mailbox ограничивает чтение точной парой account_id/folder; глобальные разделы сохраняют прежнее поведение. sync_account принимает optional mailbox: выбор папки синхронизирует только её через прежний UID/UIDVALIDITY план, включая flags и удалённые UID, без повторной загрузки bodies. Полный startup/manual sync обходит все папки. Gmail labels могут содержать несколько копий одного письма в разных mailboxes — они остаются раздельными, label management не реализован.

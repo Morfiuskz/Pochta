@@ -120,6 +120,47 @@ pub fn remove_message(c: &Connection, id: &str) -> Result<()> {
         .map_err(err)?;
     Ok(())
 }
+pub fn mailboxes(c: &Connection, account_id: &str) -> Result<Vec<Mailbox>> {
+    let mut q = c
+        .prepare("SELECT name,kind FROM folders WHERE account_id=?1 ORDER BY name COLLATE NOCASE")
+        .map_err(err)?;
+    let rows = q
+        .query_map([account_id], |r| {
+            let name: String = r.get(0)?;
+            Ok(Mailbox {
+                display_name: crate::mail::mailbox_display_name(&name),
+                name,
+                kind: r.get(1)?,
+            })
+        })
+        .map_err(err)?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(err)
+}
+pub fn reconcile_folders(
+    c: &mut Connection,
+    account_id: &str,
+    folders: &[(String, String)],
+) -> Result<()> {
+    let existing = mailboxes(c, account_id)?;
+    let tx = c.transaction().map_err(err)?;
+    for old in existing {
+        if !folders.iter().any(|(name, _)| *name == old.name) {
+            for m in folder_messages(&tx, account_id, &old.name)? {
+                remove_message(&tx, &m.id)?;
+            }
+            tx.execute(
+                "DELETE FROM folders WHERE account_id=?1 AND name=?2",
+                params![account_id, old.name],
+            )
+            .map_err(err)?;
+        }
+    }
+    for (name, kind) in folders {
+        tx.execute("INSERT INTO folders VALUES(?1,?2,?3,0) ON CONFLICT(account_id,name) DO UPDATE SET kind=excluded.kind", params![account_id, name, kind]).map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
 pub fn list(c: &Connection, q: Query) -> Result<Vec<Summary>> {
     let fts = q
         .search
@@ -128,7 +169,7 @@ pub fn list(c: &Connection, q: Query) -> Result<Vec<Summary>> {
         .map(|s| format!("\"{}\"*", s.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(" AND ");
-    let mut stmt=c.prepare("SELECT m.data FROM messages m JOIN accounts a ON m.account_id=a.id WHERE json_extract(a.data,'$.enabled')=1 AND (?1='' OR m.account_id=?1) AND (?4!='' OR (?2='all' AND m.kind='inbox') OR (?2='starred' AND m.starred=1) OR m.kind=?2) AND (?3!='unread' OR m.unread=1) AND (?3!='attachments' OR m.attachments=1) AND (?4='' OR m.id IN (SELECT id FROM message_search WHERE message_search MATCH ?5)) ORDER BY m.date DESC LIMIT 1000").map_err(err)?;
+    let mut stmt=c.prepare("SELECT m.data FROM messages m JOIN accounts a ON m.account_id=a.id WHERE json_extract(a.data,'$.enabled')=1 AND (?1='' OR m.account_id=?1) AND (?6='' OR (m.account_id=?1 AND m.folder=?6)) AND (?6!='' OR ?4!='' OR (?2='all' AND m.kind='inbox') OR (?2='starred' AND m.starred=1) OR m.kind=?2) AND (?3!='unread' OR m.unread=1) AND (?3!='attachments' OR m.attachments=1) AND (?4='' OR m.id IN (SELECT id FROM message_search WHERE message_search MATCH ?5)) ORDER BY m.date DESC LIMIT 1000").map_err(err)?;
     let rows = stmt
         .query_map(
             params![
@@ -136,7 +177,8 @@ pub fn list(c: &Connection, q: Query) -> Result<Vec<Summary>> {
                 q.folder,
                 q.filter,
                 q.search,
-                if fts.is_empty() { "\"\"" } else { &fts }
+                if fts.is_empty() { "\"\"" } else { &fts },
+                q.mailbox
             ],
             |r| r.get::<_, String>(0),
         )
@@ -218,11 +260,27 @@ mod tests {
         let query = |s: &str| Query {
             account_id: "".into(),
             folder: "all".into(),
+            mailbox: String::new(),
             filter: "all".into(),
             search: s.into(),
         };
         assert_eq!(list(&c, query("догов")).unwrap().len(), 1);
         assert_eq!(list(&c, query("missing")).unwrap().len(), 0);
+        let mut custom = m.clone();
+        custom.id = "custom".into();
+        custom.folder = "Работа.Проект".into();
+        custom.kind = "other".into();
+        save_message(&c, &custom).unwrap();
+        let mut selected_folder = query("");
+        selected_folder.account_id = a.id.clone();
+        selected_folder.mailbox = custom.folder.clone();
+        assert_eq!(list(&c, selected_folder).unwrap()[0].id, "custom");
+        assert_eq!(list(&c, query("")).unwrap().len(), 1); // custom never leaks into INBOX
+        reconcile_folders(&mut c, &a.id, &[(custom.folder.clone(), "other".into())]).unwrap();
+        assert_eq!(mailboxes(&c, &a.id).unwrap()[0].display_name, custom.folder);
+        reconcile_folders(&mut c, &a.id, &[]).unwrap();
+        assert!(message(&c, "custom").is_err());
+
         assert_eq!(list(&c, query("")).unwrap().len(), 1);
         assert!(list(&c, query("\" OR *")).is_ok());
         assert_eq!(message(&c, "m").unwrap().subject, "Договор проекта");

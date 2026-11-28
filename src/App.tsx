@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  Folder,
   Inbox,
   LoaderCircle,
   Mail,
@@ -28,7 +29,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Account, Compose, Message, Summary } from "./types";
+import type { Account, Compose, Message, Summary, Mailbox } from "./types";
 import { api, desktop, errorText } from "./api";
 import { accountDisplayName, accountLabel, reply, safeEmail } from "./mail-ui";
 import AccountModal from "./AccountModal";
@@ -124,6 +125,9 @@ export default function App() {
   const [drafts, setDrafts] = useState<Compose[]>([]);
   const [accountId, setAccountId] = useState("");
   const [folder, setFolder] = useState("all");
+  const [mailbox, setMailbox] = useState("");
+  const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
+  const [reauthorizing, setReauthorizing] = useState("");
   const [filter, setFilter] = useState("all");
   const [messageSort, setMessageSort] = useState<MessageSort>("newest");
   const [columnWidths, setColumnWidths] =
@@ -240,7 +244,7 @@ export default function App() {
     const n = ++request.current;
     const [ms, ds] = await Promise.all([
       api<Summary[]>("list_messages", {
-        query: { accountId, folder, filter, search: query },
+        query: { accountId, folder, mailbox, filter, search: query },
       }),
       api<Compose[]>("list_drafts"),
     ]);
@@ -248,11 +252,24 @@ export default function App() {
       setMessages(ms);
       setDrafts(ds);
     }
-  }, [accountId, folder, filter, query]);
+  }, [accountId, folder, mailbox, filter, query]);
+  useEffect(() => {
+    let current = true;
+    setMailboxes([]);
+    if (accountId)
+      void api<Mailbox[]>("list_mailboxes", { accountId })
+        .then((items) => {
+          if (current) setMailboxes(items);
+        })
+        .catch((e) => notify(errorText(e), true));
+    return () => {
+      current = false;
+    };
+  }, [accountId, syncing, notify]);
   const loadRef = useRef(load);
   loadRef.current = load;
   const sync = useCallback(
-    async (items: Account[]) => {
+    async (items: Account[], targetMailbox?: string) => {
       if (syncLock.current) return;
       syncLock.current = true;
       setSyncing(true);
@@ -272,7 +289,11 @@ export default function App() {
             setSyncProgress(progress);
             void loadRef.current().catch((e) => notify(errorText(e), true));
           });
-          await api("sync_account", { id: a.id, onProgress });
+          await api("sync_account", {
+            id: a.id,
+            onProgress,
+            mailbox: targetMailbox ?? null,
+          });
           count++;
         } catch (e) {
           setSyncErrors((current) => ({
@@ -386,7 +407,31 @@ export default function App() {
     setSelectedId("");
     setLoading(false);
   }
+  async function loginAgain(a: Account) {
+    if (a.auth?.method !== "oauth" || reauthorizing) return;
+    setMenu("");
+    setReauthorizing(a.id);
+    try {
+      const saved = await api<Account>("connect_oauth", {
+        account: a,
+        provider: a.auth.provider,
+      });
+      await loadAccounts();
+      setSyncErrors((current) =>
+        Object.fromEntries(
+          Object.entries(current).filter(([id]) => id !== a.id),
+        ),
+      );
+      await sync([saved]);
+      await loadRef.current();
+    } catch (e) {
+      notify(errorText(e), true);
+    } finally {
+      setReauthorizing("");
+    }
+  }
   function navigate(f: string) {
+    setMailbox("");
     setFolder(f);
     setFilter("all");
     resetViewer();
@@ -422,6 +467,7 @@ export default function App() {
         !updated.some((v) => v.id === a.id && v.enabled)
       ) {
         setAccountId("");
+        setMailbox("");
         resetViewer();
       }
       await loadRef.current();
@@ -472,7 +518,9 @@ export default function App() {
     : `${lastSync || "Локальный кэш"}${
         syncErrorCount ? ` · Не обновлено: ${syncErrorCount}` : ""
       }`;
-  const title = navigation.find((n) => n[0] === folder)?.[1] || "Все письма";
+  const title = mailbox
+    ? mailboxes.find((m) => m.name === mailbox)?.displayName || mailbox
+    : navigation.find((n) => n[0] === folder)?.[1] || "Все письма";
   const visibleDrafts = drafts.filter(
     (d) =>
       (!accountId || d.accountId === accountId) &&
@@ -523,7 +571,7 @@ export default function App() {
                 if (id === "all") setAccountId("");
                 navigate(id);
               }}
-              className={`nav-item ${folder === id ? "active" : ""}`}
+              className={`nav-item ${!mailbox && folder === id ? "active" : ""}`}
             >
               <Icon size={18} />
               <span>{label}</span>
@@ -586,10 +634,18 @@ export default function App() {
               {syncErrors[a.id] && a.enabled && (
                 <button
                   className="icon-button sync-retry"
-                  aria-label={`Повторить синхронизацию ${accountLabel(a)}`}
-                  title="Повторить синхронизацию"
-                  disabled={syncing}
-                  onClick={() => void sync([a])}
+                  aria-label={`${a.auth?.method === "oauth" ? "Войти снова" : "Повторить синхронизацию"} ${accountLabel(a)}`}
+                  title={
+                    a.auth?.method === "oauth"
+                      ? "Войти снова"
+                      : "Повторить синхронизацию"
+                  }
+                  disabled={syncing || !!reauthorizing}
+                  onClick={() =>
+                    a.auth?.method === "oauth"
+                      ? void loginAgain(a)
+                      : void sync([a])
+                  }
                 >
                   <RefreshCw size={13} />
                 </button>
@@ -622,6 +678,16 @@ export default function App() {
                     >
                       Синхронизировать
                     </button>
+                    {a.auth?.method === "oauth" && (
+                      <button
+                        disabled={!a.enabled || syncing || !!reauthorizing}
+                        onClick={() => void loginAgain(a)}
+                      >
+                        {reauthorizing === a.id
+                          ? "Ожидаем вход…"
+                          : "Войти снова"}
+                      </button>
+                    )}
                     <button
                       disabled={!a.enabled}
                       onClick={() => void accountAction(a, "default")}
@@ -674,6 +740,31 @@ export default function App() {
             </button>
           )}
         </div>
+        {accountId && accounts.some((a) => a.id === accountId && a.enabled) && (
+          <div className="server-folders">
+            <span className="section-label">ПАПКИ АККАУНТА</span>
+            {mailboxes.map((m) => (
+              <button
+                key={m.name}
+                className={`nav-item ${mailbox === m.name ? "active" : ""}`}
+                title={m.displayName}
+                onClick={() => {
+                  setMailbox(m.name);
+                  setFilter("all");
+                  resetViewer();
+                  const a = accounts.find((a) => a.id === accountId);
+                  if (a) void sync([a], m.name);
+                }}
+              >
+                <Folder size={15} />
+                <span>{m.displayName}</span>
+              </button>
+            ))}
+            {!mailboxes.length && (
+              <small>Папки появятся после синхронизации</small>
+            )}
+          </div>
+        )}
         <div className="sidebar-bottom">
           <ShieldCheck size={17} />
           <span>
@@ -689,7 +780,7 @@ export default function App() {
               >
                 Morfius
               </button>
-              <span>v0.1.0</span>
+              <span>v0.1.1</span>
             </small>
           </span>
         </div>
@@ -702,19 +793,14 @@ export default function App() {
         title="Перетащите для изменения ширины · Двойной щелчок — сброс"
         onPointerDown={(event) => startColumnResize("sidebar", event)}
         onDoubleClick={() =>
-          setColumnWidths((current) =>
-            ({
-              ...current,
-              sidebar: clamp(
-                DEFAULT_COLUMN_WIDTHS.sidebar,
-                190,
-                Math.min(
-                  340,
-                  availableColumnWidth() - current.messageList - 380,
-                ),
-              ),
-            }),
-          )
+          setColumnWidths((current) => ({
+            ...current,
+            sidebar: clamp(
+              DEFAULT_COLUMN_WIDTHS.sidebar,
+              190,
+              Math.min(340, availableColumnWidth() - current.messageList - 380),
+            ),
+          }))
         }
       />
       <main>
@@ -752,7 +838,10 @@ export default function App() {
             title="Обновить почту"
             disabled={syncing || !accounts.some((a) => a.enabled)}
             onClick={() =>
-              void sync(activeAccount ? [activeAccount] : accounts)
+              void sync(
+                activeAccount ? [activeAccount] : accounts,
+                mailbox || undefined,
+              )
             }
           >
             <RefreshCw size={18} className={syncing ? "spin" : ""} />
@@ -776,7 +865,9 @@ export default function App() {
                   {title}
                   <span>
                     {messages.length +
-                      (folder === "drafts" ? visibleDrafts.length : 0)}
+                      (!mailbox && folder === "drafts"
+                        ? visibleDrafts.length
+                        : 0)}
                   </span>
                 </h1>
               </div>
@@ -794,7 +885,10 @@ export default function App() {
                   title="Обновить"
                   disabled={syncing || !accounts.some((a) => a.enabled)}
                   onClick={() =>
-                    void sync(activeAccount ? [activeAccount] : accounts)
+                    void sync(
+                      activeAccount ? [activeAccount] : accounts,
+                      mailbox || undefined,
+                    )
                   }
                 >
                   <RefreshCw size={17} className={syncing ? "spin" : ""} />
@@ -823,7 +917,8 @@ export default function App() {
               ))}
             </div>
             <div className="list-scroll">
-              {folder === "drafts" &&
+              {!mailbox &&
+                folder === "drafts" &&
                 visibleDrafts.map((d) => (
                   <button
                     className="message-card"
@@ -866,7 +961,7 @@ export default function App() {
                 </button>
               ))}
               {!messages.length &&
-                !(folder === "drafts" && visibleDrafts.length) && (
+                !(!mailbox && folder === "drafts" && visibleDrafts.length) && (
                   <div className="list-empty">
                     <div className="empty-mini">
                       <Inbox size={28} />
@@ -922,19 +1017,14 @@ export default function App() {
             title="Перетащите для изменения ширины · Двойной щелчок — сброс"
             onPointerDown={(event) => startColumnResize("message-list", event)}
             onDoubleClick={() =>
-              setColumnWidths((current) =>
-                ({
-                  ...current,
-                  messageList: clamp(
-                    DEFAULT_COLUMN_WIDTHS.messageList,
-                    300,
-                    Math.min(
-                      700,
-                      availableColumnWidth() - current.sidebar - 380,
-                    ),
-                  ),
-                }),
-              )
+              setColumnWidths((current) => ({
+                ...current,
+                messageList: clamp(
+                  DEFAULT_COLUMN_WIDTHS.messageList,
+                  300,
+                  Math.min(700, availableColumnWidth() - current.sidebar - 380),
+                ),
+              }))
             }
           />
           <section className="viewer">
@@ -1057,30 +1147,6 @@ export default function App() {
                       })}
                     </time>
                   </div>
-                  {selected.html && (
-                    <div className="images-notice">
-                      <ShieldCheck size={14} />
-                      {images
-                        ? "Внешние изображения разрешены для этого письма"
-                        : "Внешние изображения заблокированы"}
-                      <button onClick={() => setImages(!images)}>
-                        {images ? "Заблокировать" : "Загрузить изображения"}
-                      </button>
-                    </div>
-                  )}
-                  {selected.html ? (
-                    <iframe
-                      title="Содержимое письма"
-                      className="email-frame"
-                      sandbox=""
-                      referrerPolicy="no-referrer"
-                      srcDoc={html}
-                    />
-                  ) : (
-                    <div className="text-body">
-                      {selected.text || "В письме нет текстового содержимого."}
-                    </div>
-                  )}
                   {selected.attachments.length > 0 && (
                     <div className="attachments">
                       <h4>
@@ -1108,6 +1174,30 @@ export default function App() {
                           <ArrowDownToLine size={16} />
                         </button>
                       ))}
+                    </div>
+                  )}
+                  {selected.html && (
+                    <div className="images-notice">
+                      <ShieldCheck size={14} />
+                      {images
+                        ? "Внешние изображения разрешены для этого письма"
+                        : "Внешние изображения заблокированы"}
+                      <button onClick={() => setImages(!images)}>
+                        {images ? "Заблокировать" : "Загрузить изображения"}
+                      </button>
+                    </div>
+                  )}
+                  {selected.html ? (
+                    <iframe
+                      title="Содержимое письма"
+                      className="email-frame"
+                      sandbox=""
+                      referrerPolicy="no-referrer"
+                      srcDoc={html}
+                    />
+                  ) : (
+                    <div className="text-body">
+                      {selected.text || "В письме нет текстового содержимого."}
                     </div>
                   )}
                   <div className="bottom-reply">

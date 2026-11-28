@@ -131,6 +131,8 @@ pub struct Compose {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Query {
+    #[serde(default)]
+    pub mailbox: String,
     pub account_id: String,
     pub folder: String,
     pub filter: String,
@@ -176,4 +178,12 @@ mod tests {
         a.imap.port = 0;
         assert!(validate(&a).is_err());
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mailbox {
+    pub name: String,
+    pub display_name: String,
+    pub kind: String,
 }
