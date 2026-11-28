@@ -121,6 +121,9 @@ fn imap_sync_flags_delete_and_empty_folder() {
         .unwrap()
         .iter()
         .any(|m| m.name == "Projects.2026"));
+    let mut old_cached = db::message(&c, custom_id).unwrap();
+    old_cached.kind = "sent".into(); // repair legacy name-based classification without a body fetch
+    db::save_message(&c, &old_cached).unwrap();
     mail::run(
         &a,
         "fixture-password",
@@ -129,6 +132,7 @@ fn imap_sync_flags_delete_and_empty_folder() {
     .unwrap();
     let custom = db::message(&c, custom_id).unwrap();
     assert!(custom.read && custom.starred);
+    assert_eq!(custom.kind, "other");
     mail::run(
         &a,
         "fixture-password",

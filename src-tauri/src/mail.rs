@@ -412,6 +412,7 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                         if let Some(uid) = f.uid {
                             let id = format!("{}:{}:{}:{}", a.id, plan.folder, plan.validity, uid);
                             if let Ok(mut m) = db::message(&tx, &id) {
+                                m.kind = plan.kind.clone();
                                 m.read = f
                                     .flags()
                                     .iter()
