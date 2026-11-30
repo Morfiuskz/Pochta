@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   Archive,
   ArrowDownToLine,
@@ -169,6 +170,10 @@ const initials = (s: string) =>
     .toUpperCase();
 export default function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [version, setVersion] = useState("");
+  const [update, setUpdate] = useState<{ version: string; url: string } | null>(
+    null,
+  );
   const [messages, setMessages] = useState<Summary[]>([]);
   const [drafts, setDrafts] = useState<Compose[]>([]);
   const [accountId, setAccountId] = useState("");
@@ -397,6 +402,14 @@ export default function App() {
   useEffect(() => {
     if (init.current) return;
     init.current = true;
+    if (desktop) {
+      void getVersion()
+        .then(setVersion)
+        .catch(() => {});
+      void api<typeof update>("check_update")
+        .then(setUpdate)
+        .catch(() => {});
+    }
     void (async () => {
       try {
         const [a, stored] = await Promise.all([
@@ -891,23 +904,37 @@ export default function App() {
           )}
         </div>
         <div className="sidebar-bottom">
-          <ShieldCheck size={17} />
-          <span>
+          <div className="sidebar-privacy">
+            <ShieldCheck size={17} />
             Только на вашем устройстве
-            <small>
+          </div>
+          <small>
+            <button
+              className="author-link"
+              onClick={() =>
+                void api("open_author_site").catch((error) =>
+                  notify(errorText(error), true),
+                )
+              }
+            >
+              Morfius
+            </button>
+            {version && <span className="app-version">v{version}</span>}
+            {update && (
               <button
-                className="author-link"
+                className="update-badge"
+                title="Доступна новая версия. Нажмите, чтобы скачать"
+                aria-label={`Скачать новую версию v${update.version}`}
                 onClick={() =>
-                  void api("open_author_site").catch((error) =>
-                    notify(errorText(error), true),
+                  void api("open_update_release", { url: update.url }).catch(
+                    (error) => notify(errorText(error), true),
                   )
                 }
               >
-                Morfius
+                NEW v{update.version}
               </button>
-              <span>v0.1.1</span>
-            </small>
-          </span>
+            )}
+          </small>
         </div>
       </aside>
       <div
@@ -987,7 +1014,9 @@ export default function App() {
               <div>
                 <span className="eyebrow">ВАША ПОЧТА, БЕЗ ЛИШНЕГО</span>
                 <h1>
-                  <span className="list-title" title={title}>{title}</span>
+                  <span className="list-title" title={title}>
+                    {title}
+                  </span>
                   <span>
                     {messages.length +
                       (!mailbox && folder === "drafts"
@@ -1022,7 +1051,10 @@ export default function App() {
             </div>
             <div className="account-filter">
               <span className="tiny-dot" />
-              <span className="account-filter-label" title={activeAccount?.email}>
+              <span
+                className="account-filter-label"
+                title={activeAccount?.email}
+              >
                 {activeAccount ? activeAccount.email : "Аккаунт не выбран"}
               </span>
             </div>

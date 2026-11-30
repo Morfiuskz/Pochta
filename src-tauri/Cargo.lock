@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "morfius-mail"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2151,6 +2151,7 @@ dependencies = [
  "reqwest 0.12.28",
  "roxmltree",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

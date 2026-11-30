@@ -4,6 +4,7 @@ mod mail;
 mod model;
 mod oauth;
 mod secrets;
+mod updates;
 use model::*;
 use std::{
     path::PathBuf,
@@ -459,6 +460,8 @@ pub fn run() {
             discover_provider,
             oauth_status,
             open_author_site,
+            updates::check_update,
+            updates::open_update_release,
             connect_oauth,
             list_accounts,
             list_messages,

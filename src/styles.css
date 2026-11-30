@@ -330,26 +330,46 @@ small {
 .sidebar-bottom {
   border-top: 1px solid #242736;
   padding: 18px 9px 0;
-  display: flex;
-  align-items: start;
-  gap: 9px;
   color: #6f778e;
   font-size: 9px;
 }
-.sidebar-bottom > svg {
+.sidebar-privacy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.sidebar-privacy svg {
+  flex-shrink: 0;
   color: #666e8d;
-  margin-top: 2px;
 }
 .sidebar-bottom small {
   font-size: 9px;
   display: flex;
-  justify-content: space-between;
-  margin-top: 10px;
-  color: #4e576e;
-  min-width: 153px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 6px;
+  min-height: 20px;
 }
-.sidebar-bottom small span {
-  color: #626d86;
+.app-version {
+  margin-inline-start: auto;
+  color: #909ab3;
+  overflow-wrap: anywhere;
+}
+.update-badge {
+  padding: 2px 4px;
+  max-width: 100%;
+  border: 1px solid #494266;
+  border-radius: 4px;
+  color: #bdb1e0;
+  background: #231f35;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.update-badge:not(:disabled):hover {
+  background: #302846;
+  filter: none;
 }
 .author-link {
   color: #626d86;
@@ -1532,9 +1552,6 @@ svg.starred {
 }
 .brand-icon {
   flex-shrink: 0;
-}
-.sidebar-bottom small {
-  min-width: 140px;
 }
 
 .modal footer {
