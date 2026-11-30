@@ -722,16 +722,21 @@ main {
   border-radius: 7px;
   border: 1px solid transparent;
   border-bottom-color: #252939;
+  background: #1b1e2a;
   position: relative;
 }
 .message-card.selected {
-  background: #343157;
-  border-color: #514a7c;
-  box-shadow: inset 3px 0 #a197ff;
+  background: #303043;
+}
+.message-card:not(:disabled):hover {
+  filter: none;
 }
 .message-card:not(.selected):hover {
-  background: #202431;
-  filter: none;
+  background: #242837;
+}
+.message-card:focus-visible {
+  outline-color: #a29bdd;
+  outline-offset: -2px;
 }
 .card-top {
   display: flex;
@@ -784,15 +789,12 @@ main {
 .message-card p {
   font-size: 10px;
   line-height: 1.7;
-  color: #777f96;
+  color: #9199b0;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   min-height: 33px;
-}
-.message-card.selected p {
-  color: #a3a2bc;
 }
 .card-bottom {
   display: flex;
@@ -1569,7 +1571,7 @@ svg.starred {
 
 .account-folders {
   margin: 2px 0 8px 17px;
-  border-inline-start: 1px solid #292d3d;
+  padding-inline-start: 1px;
 }
 .account-folders .nav-item,
 .folder-group {
