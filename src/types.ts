@@ -88,4 +88,5 @@ export interface Mailbox {
   name: string;
   displayName: string;
   kind: string;
+  delimiter: string | null;
 }

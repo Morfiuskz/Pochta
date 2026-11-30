@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
 import {
   Archive,
@@ -6,6 +7,7 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -36,8 +38,8 @@ import AccountModal from "./AccountModal";
 import ComposeModal from "./ComposeModal";
 import CustomDropdown from "./CustomDropdown";
 import { Modal } from "./Modal";
+import { mailboxTree, type MailboxNode } from "./mailbox-tree";
 const navigation = [
-  ["all", "Все письма", Mail],
   ["inbox", "Входящие", Inbox],
   ["starred", "Помеченные", Star],
   ["sent", "Отправленные", Send],
@@ -46,6 +48,52 @@ const navigation = [
   ["trash", "Корзина", Trash2],
   ["archive", "Архив", Archive],
 ] as const;
+
+function FolderBranch({
+  nodes,
+  selected,
+  onSelect,
+  depth = 0,
+}: {
+  nodes: MailboxNode[];
+  selected: string;
+  onSelect: (mailbox: Mailbox) => void;
+  depth?: number;
+}) {
+  return nodes.map((node) => (
+    <div key={node.path}>
+      {node.mailbox ? (
+        <button
+          className={`nav-item ${selected === node.path ? "active" : ""}`}
+          aria-current={selected === node.path ? "page" : undefined}
+          style={{ paddingInlineStart: 12 + Math.min(depth, 5) * 10 }}
+          title={node.mailbox.displayName}
+          onClick={() => {
+            if (node.mailbox) onSelect(node.mailbox);
+          }}
+        >
+          <Folder size={15} />
+          <span>{node.label}</span>
+        </button>
+      ) : (
+        <div
+          className="folder-group"
+          style={{ paddingInlineStart: 12 + Math.min(depth, 5) * 10 }}
+          title={node.label}
+        >
+          <Folder size={15} />
+          <span>{node.label}</span>
+        </div>
+      )}
+      <FolderBranch
+        nodes={node.children}
+        selected={selected}
+        onSelect={onSelect}
+        depth={depth + 1}
+      />
+    </div>
+  ));
+}
 interface SyncProgress {
   loaded: number;
   total: number | null;
@@ -124,9 +172,16 @@ export default function App() {
   const [messages, setMessages] = useState<Summary[]>([]);
   const [drafts, setDrafts] = useState<Compose[]>([]);
   const [accountId, setAccountId] = useState("");
-  const [folder, setFolder] = useState("all");
+  const [folder, setFolder] = useState("inbox");
   const [mailbox, setMailbox] = useState("");
-  const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
+  const [catalog, setCatalog] = useState<Record<string, Mailbox[]>>({});
+  const [expandedAccounts, setExpandedAccounts] = useState<string[]>([]);
+  const mailboxes = catalog[accountId];
+  const standardMailbox =
+    folder === "starred"
+      ? undefined
+      : mailboxes?.find((m) => m.kind === folder);
+  const queryMailbox = mailbox || standardMailbox?.name || "";
   const [reauthorizing, setReauthorizing] = useState("");
   const [filter, setFilter] = useState("all");
   const [messageSort, setMessageSort] = useState<MessageSort>("newest");
@@ -144,6 +199,7 @@ export default function App() {
   );
   const [compose, setCompose] = useState<Compose | null>(null);
   const [menu, setMenu] = useState("");
+  const [menuAnchor, setMenuAnchor] = useState({ left: 0, top: 0 });
   const [rename, setRename] = useState<Account | null>(null);
   const [newName, setNewName] = useState("");
   const [remove, setRemove] = useState<Account | null>(null);
@@ -243,29 +299,43 @@ export default function App() {
   const load = useCallback(async () => {
     const n = ++request.current;
     const [ms, ds] = await Promise.all([
-      api<Summary[]>("list_messages", {
-        query: { accountId, folder, mailbox, filter, search: query },
-      }),
+      accountId
+        ? api<Summary[]>("list_messages", {
+            query: {
+              accountId,
+              folder,
+              mailbox: queryMailbox,
+              filter,
+              search: query,
+            },
+          })
+        : Promise.resolve([]),
       api<Compose[]>("list_drafts"),
     ]);
     if (n === request.current) {
       setMessages(ms);
       setDrafts(ds);
     }
-  }, [accountId, folder, mailbox, filter, query]);
+  }, [accountId, folder, queryMailbox, filter, query]);
   useEffect(() => {
     let current = true;
-    setMailboxes([]);
-    if (accountId)
-      void api<Mailbox[]>("list_mailboxes", { accountId })
-        .then((items) => {
-          if (current) setMailboxes(items);
-        })
-        .catch((e) => notify(errorText(e), true));
+    void Promise.all(
+      accounts.map(async (a) => {
+        try {
+          const items = await api<Mailbox[]>("list_mailboxes", {
+            accountId: a.id,
+          });
+          if (current)
+            setCatalog((previous) => ({ ...previous, [a.id]: items }));
+        } catch (e) {
+          if (current) notify(errorText(e), true);
+        }
+      }),
+    );
     return () => {
       current = false;
     };
-  }, [accountId, syncing, notify]);
+  }, [accounts, syncing, notify]);
   const loadRef = useRef(load);
   loadRef.current = load;
   const sync = useCallback(
@@ -334,9 +404,22 @@ export default function App() {
           api<string>("get_ui"),
         ]);
         const ui = JSON.parse(stored);
-        if (navigation.some((n) => n[0] === ui.folder)) setFolder(ui.folder);
-        if (a.some((x) => x.id === ui.accountId && x.enabled))
-          setAccountId(ui.accountId);
+        const remembered = a.find((x) => x.id === ui.accountId && x.enabled);
+        const first = remembered || a.find((x) => x.enabled);
+        setAccountId(first?.id || "");
+        const expanded = Array.isArray(ui.expandedAccounts)
+          ? a.filter((x) => ui.expandedAccounts.includes(x.id)).map((x) => x.id)
+          : first
+            ? [first.id]
+            : [];
+        setExpandedAccounts(expanded);
+        if (remembered) {
+          if (navigation.some(([id]) => id === ui.folder)) setFolder(ui.folder);
+          if (typeof ui.mailbox === "string" && ui.mailbox) {
+            setFolder("other");
+            setMailbox(ui.mailbox);
+          }
+        }
         setInitialized(true);
         await sync(a);
       } catch (e) {
@@ -345,6 +428,28 @@ export default function App() {
       }
     })();
   }, [loadAccounts, sync, notify]);
+  useEffect(() => {
+    if (!initialized) return;
+    const enabled = accounts.filter((a) => a.enabled);
+    const missingAccount = !enabled.some((a) => a.id === accountId);
+    const missingMailbox =
+      mailbox && mailboxes && !mailboxes.some((m) => m.name === mailbox);
+    if (!missingAccount && !missingMailbox) return;
+    const fallback = enabled[0]?.id || "";
+    if (!accountId && !fallback) return;
+    setAccountId(fallback);
+    setFolder("inbox");
+    setMailbox("");
+    setFilter("all");
+    viewerRequest.current++;
+    setSelected(null);
+    setSelectedId("");
+    setLoading(false);
+    if (fallback)
+      setExpandedAccounts((ids) =>
+        ids.includes(fallback) ? ids : [...ids, fallback],
+      );
+  }, [initialized, accounts, accountId, mailbox, mailboxes]);
   useEffect(() => {
     const id = setTimeout(() => setQuery(search), 200);
     return () => clearTimeout(id);
@@ -356,9 +461,9 @@ export default function App() {
   useEffect(() => {
     if (initialized)
       void api("save_ui", {
-        value: JSON.stringify({ accountId, folder }),
+        value: JSON.stringify({ accountId, folder, mailbox, expandedAccounts }),
       }).catch((e) => notify(errorText(e), true));
-  }, [accountId, folder, initialized, notify]);
+  }, [accountId, folder, mailbox, expandedAccounts, initialized, notify]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "k") {
@@ -430,8 +535,13 @@ export default function App() {
       setReauthorizing("");
     }
   }
-  function navigate(f: string) {
-    setMailbox("");
+  function navigate(id: string, f: string, path = "") {
+    if (accountId !== id || folder !== f || mailbox !== path) {
+      request.current++;
+      setMessages([]);
+    }
+    setAccountId(id);
+    setMailbox(path);
     setFolder(f);
     setFilter("all");
     resetViewer();
@@ -519,8 +629,8 @@ export default function App() {
         syncErrorCount ? ` · Не обновлено: ${syncErrorCount}` : ""
       }`;
   const title = mailbox
-    ? mailboxes.find((m) => m.name === mailbox)?.displayName || mailbox
-    : navigation.find((n) => n[0] === folder)?.[1] || "Все письма";
+    ? mailboxes?.find((m) => m.name === mailbox)?.displayName || "Папка"
+    : navigation.find((n) => n[0] === folder)?.[1] || "Входящие";
   const visibleDrafts = drafts.filter(
     (d) =>
       (!accountId || d.accountId === accountId) &&
@@ -562,30 +672,6 @@ export default function App() {
           Написать письмо
           <Plus size={16} />
         </button>
-        <span className="section-label">ПОЧТА</span>
-        <nav>
-          {navigation.map(([id, label, Icon]) => (
-            <button
-              key={id}
-              onClick={() => {
-                if (id === "all") setAccountId("");
-                navigate(id);
-              }}
-              className={`nav-item ${!mailbox && folder === id ? "active" : ""}`}
-            >
-              <Icon size={18} />
-              <span>{label}</span>
-              {id === folder &&
-                (messages.length > 0 ||
-                  (id === "drafts" && visibleDrafts.length > 0)) && (
-                  <small>
-                    {messages.length +
-                      (id === "drafts" ? visibleDrafts.length : 0)}
-                  </small>
-                )}
-            </button>
-          ))}
-        </nav>
         <div className="accounts-heading">
           <span className="section-label">АККАУНТЫ</span>
           <button
@@ -597,174 +683,213 @@ export default function App() {
           </button>
         </div>
         <div className="account-list">
-          {accounts.map((a, i) => (
-            <div
-              className={`account-row ${a.id === accountId ? "chosen" : ""} ${!a.enabled ? "disabled-account" : ""}`}
-              key={a.id}
-            >
-              <button
-                className="account-select"
-                disabled={!a.enabled}
-                onClick={() => {
-                  setAccountId(a.id);
-                  navigate("inbox");
-                }}
-              >
-                <span className={`account-avatar color-${i % 4}`}>
-                  {initials(accountDisplayName(a))}
-                </span>
-                <span className="account-copy">
-                  <strong>
-                    <span title={accountLabel(a)}>{accountLabel(a)}</span>
-                    {a.isDefault && (
-                      <span title="По умолчанию" className="default-dot" />
-                    )}
-                  </strong>
-                  {syncErrors[a.id] && a.enabled && (
-                    <small
-                      className="account-sync-error"
-                      title={syncErrors[a.id]}
-                    >
-                      {syncErrors[a.id]}
-                    </small>
-                  )}
-                  {!a.enabled && <small>Отключён</small>}
-                </span>
-              </button>
-              {syncErrors[a.id] && a.enabled && (
-                <button
-                  className="icon-button sync-retry"
-                  aria-label={`${a.auth?.method === "oauth" ? "Войти снова" : "Повторить синхронизацию"} ${accountLabel(a)}`}
-                  title={
-                    a.auth?.method === "oauth"
-                      ? "Войти снова"
-                      : "Повторить синхронизацию"
-                  }
-                  disabled={syncing || !!reauthorizing}
-                  onClick={() =>
-                    a.auth?.method === "oauth"
-                      ? void loginAgain(a)
-                      : void sync([a])
-                  }
+          {accounts.map((a, i) => {
+            const expanded = a.enabled && expandedAccounts.includes(a.id);
+            const selectedAccount = a.id === accountId;
+            const Arrow = expanded ? ChevronDown : ChevronRight;
+            return (
+              <div key={a.id}>
+                <div
+                  className={`account-row ${a.id === accountId ? "chosen" : ""} ${!a.enabled ? "disabled-account" : ""}`}
                 >
-                  <RefreshCw size={13} />
-                </button>
-              )}
-              <button
-                className="icon-button account-more"
-                aria-label={`Меню ${accountLabel(a)}`}
-                aria-expanded={menu === a.id}
-                onClick={() => setMenu(menu === a.id ? "" : a.id)}
-              >
-                <MoreHorizontal size={17} />
-              </button>
-              {menu === a.id && (
-                <>
                   <button
-                    className="menu-backdrop"
-                    aria-label="Закрыть меню"
-                    onClick={() => setMenu("")}
-                  />
-                  <div
-                    className="account-menu"
-                    style={{ left: columnWidths.sidebar - 20 }}
+                    className="icon-button account-toggle"
+                    aria-label={`${expanded ? "Свернуть" : "Раскрыть"} ${accountLabel(a)}`}
+                    aria-expanded={expanded}
+                    disabled={!a.enabled}
+                    onClick={() =>
+                      setExpandedAccounts((ids) =>
+                        ids.includes(a.id)
+                          ? ids.filter((id) => id !== a.id)
+                          : [...ids, a.id],
+                      )
+                    }
                   >
+                    <Arrow size={14} />
+                  </button>
+                  <button
+                    className="account-select"
+                    disabled={!a.enabled}
+                    onClick={() => {
+                      setExpandedAccounts((ids) =>
+                        ids.includes(a.id) ? ids : [...ids, a.id],
+                      );
+                      navigate(a.id, "inbox");
+                    }}
+                  >
+                    <span className={`account-avatar color-${i % 4}`}>
+                      {initials(accountDisplayName(a))}
+                    </span>
+                    <span className="account-copy">
+                      <strong>
+                        <span title={accountLabel(a)}>{accountLabel(a)}</span>
+                        {a.isDefault && (
+                          <span title="По умолчанию" className="default-dot" />
+                        )}
+                      </strong>
+                      {syncErrors[a.id] && a.enabled && (
+                        <small
+                          className="account-sync-error"
+                          title={syncErrors[a.id]}
+                        >
+                          {syncErrors[a.id]}
+                        </small>
+                      )}
+                      {!a.enabled && <small>Отключён</small>}
+                    </span>
+                  </button>
+                  {syncErrors[a.id] && a.enabled && (
                     <button
-                      disabled={!a.enabled || syncing}
-                      onClick={() => {
-                        setMenu("");
-                        void sync([a]);
-                      }}
+                      className="icon-button sync-retry"
+                      aria-label={`${a.auth?.method === "oauth" ? "Войти снова" : "Повторить синхронизацию"} ${accountLabel(a)}`}
+                      title={
+                        a.auth?.method === "oauth"
+                          ? "Войти снова"
+                          : "Повторить синхронизацию"
+                      }
+                      disabled={syncing || !!reauthorizing}
+                      onClick={() =>
+                        a.auth?.method === "oauth"
+                          ? void loginAgain(a)
+                          : void sync([a])
+                      }
                     >
-                      Синхронизировать
+                      <RefreshCw size={13} />
                     </button>
-                    {a.auth?.method === "oauth" && (
-                      <button
-                        disabled={!a.enabled || syncing || !!reauthorizing}
-                        onClick={() => void loginAgain(a)}
-                      >
-                        {reauthorizing === a.id
-                          ? "Ожидаем вход…"
-                          : "Войти снова"}
-                      </button>
+                  )}
+                  <button
+                    className="icon-button account-more"
+                    aria-label={`Меню ${accountLabel(a)}`}
+                    aria-expanded={menu === a.id}
+                    onClick={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setMenuAnchor({ left: rect.right + 4, top: rect.top });
+                      setMenu(menu === a.id ? "" : a.id);
+                    }}
+                  >
+                    <MoreHorizontal size={17} />
+                  </button>
+                  {menu === a.id &&
+                    createPortal(
+                      <>
+                        <button
+                          className="menu-backdrop"
+                          aria-label="Закрыть меню"
+                          onClick={() => setMenu("")}
+                        />
+                        <div
+                          className="account-menu"
+                          ref={(panel) => {
+                            if (panel)
+                              panel.style.top = `${Math.max(8, Math.min(menuAnchor.top, window.innerHeight - panel.offsetHeight - 8))}px`;
+                          }}
+                          style={{ left: menuAnchor.left }}
+                        >
+                          <button
+                            disabled={!a.enabled || syncing}
+                            onClick={() => {
+                              setMenu("");
+                              void sync([a]);
+                            }}
+                          >
+                            Синхронизировать
+                          </button>
+                          {a.auth?.method === "oauth" && (
+                            <button
+                              disabled={
+                                !a.enabled || syncing || !!reauthorizing
+                              }
+                              onClick={() => void loginAgain(a)}
+                            >
+                              {reauthorizing === a.id
+                                ? "Ожидаем вход…"
+                                : "Войти снова"}
+                            </button>
+                          )}
+                          <button
+                            disabled={!a.enabled}
+                            onClick={() => void accountAction(a, "default")}
+                          >
+                            По умолчанию для отправки
+                          </button>
+                          <button
+                            onClick={() => {
+                              setMenu("");
+                              setRename(a);
+                              setNewName(a.name);
+                            }}
+                          >
+                            Переименовать
+                          </button>
+                          <button
+                            onClick={() => {
+                              setMenu("");
+                              setAccountModal(a);
+                            }}
+                          >
+                            Редактировать подключение
+                          </button>
+                          <button
+                            onClick={() => void accountAction(a, "toggle")}
+                          >
+                            {a.enabled ? "Отключить" : "Включить"}
+                          </button>
+                          <button
+                            className="danger-text"
+                            onClick={() => {
+                              setMenu("");
+                              setRemove(a);
+                            }}
+                          >
+                            Удалить аккаунт
+                          </button>
+                        </div>
+                      </>,
+                      document.body,
                     )}
-                    <button
-                      disabled={!a.enabled}
-                      onClick={() => void accountAction(a, "default")}
-                    >
-                      По умолчанию для отправки
-                    </button>
-                    <button
-                      onClick={() => {
-                        setMenu("");
-                        setRename(a);
-                        setNewName(a.name);
-                      }}
-                    >
-                      Переименовать
-                    </button>
-                    <button
-                      onClick={() => {
-                        setMenu("");
-                        setAccountModal(a);
-                      }}
-                    >
-                      Редактировать подключение
-                    </button>
-                    <button onClick={() => void accountAction(a, "toggle")}>
-                      {a.enabled ? "Отключить" : "Включить"}
-                    </button>
-                    <button
-                      className="danger-text"
-                      onClick={() => {
-                        setMenu("");
-                        setRemove(a);
-                      }}
-                    >
-                      Удалить аккаунт
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          ))}
+                </div>
+                {expanded && (
+                  <nav
+                    className="account-folders"
+                    aria-label={`Папки ${accountLabel(a)}`}
+                  >
+                    {navigation.map(([id, label, Icon]) => {
+                      const active =
+                        selectedAccount && !mailbox && folder === id;
+                      return (
+                        <button
+                          key={id}
+                          className={`nav-item ${active ? "active" : ""}`}
+                          aria-current={active ? "page" : undefined}
+                          onClick={() => navigate(a.id, id)}
+                        >
+                          <Icon size={15} />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                    <FolderBranch
+                      nodes={mailboxTree(
+                        (catalog[a.id] || []).filter((m) => m.kind === "other"),
+                      )}
+                      selected={selectedAccount ? mailbox : ""}
+                      onSelect={(m) => navigate(a.id, "other", m.name)}
+                    />
+                  </nav>
+                )}
+              </div>
+            );
+          })}
           {!accounts.length && (
             <button
               className="add-first"
               onClick={() => setAccountModal("new")}
             >
               <Plus size={18} />
-              <span>
-                Добавьте первый ящик<small>Вся почта в одном месте</small>
-              </span>
+              <span>Добавьте первый ящик</span>
             </button>
           )}
         </div>
-        {accountId && accounts.some((a) => a.id === accountId && a.enabled) && (
-          <div className="server-folders">
-            <span className="section-label">ПАПКИ АККАУНТА</span>
-            {mailboxes.map((m) => (
-              <button
-                key={m.name}
-                className={`nav-item ${mailbox === m.name ? "active" : ""}`}
-                title={m.displayName}
-                onClick={() => {
-                  setMailbox(m.name);
-                  setFilter("all");
-                  resetViewer();
-                  const a = accounts.find((a) => a.id === accountId);
-                  if (a) void sync([a], m.name);
-                }}
-              >
-                <Folder size={15} />
-                <span>{m.displayName}</span>
-              </button>
-            ))}
-            {!mailboxes.length && (
-              <small>Папки появятся после синхронизации</small>
-            )}
-          </div>
-        )}
         <div className="sidebar-bottom">
           <ShieldCheck size={17} />
           <span>
@@ -862,7 +987,7 @@ export default function App() {
               <div>
                 <span className="eyebrow">ВАША ПОЧТА, БЕЗ ЛИШНЕГО</span>
                 <h1>
-                  {title}
+                  <span className="list-title" title={title}>{title}</span>
                   <span>
                     {messages.length +
                       (!mailbox && folder === "drafts"
@@ -897,8 +1022,8 @@ export default function App() {
             </div>
             <div className="account-filter">
               <span className="tiny-dot" />
-              <span className="account-filter-label">
-                {activeAccount ? accountLabel(activeAccount) : "Все аккаунты"}
+              <span className="account-filter-label" title={activeAccount?.email}>
+                {activeAccount ? activeAccount.email : "Аккаунт не выбран"}
               </span>
             </div>
             <div className="tabs">

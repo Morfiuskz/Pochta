@@ -163,12 +163,6 @@ small {
   font-weight: 650;
   padding-left: 14px;
 }
-.sidebar nav {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-top: 13px;
-}
 .nav-item {
   height: 40px;
   padding: 0 14px;
@@ -224,17 +218,17 @@ small {
 }
 .account-list {
   flex: 1;
-  min-height: 70px;
-  overflow: auto;
-  padding-bottom: 20px;
+  min-height: 0;
+  overflow: hidden auto;
+  padding-bottom: 8px;
 }
 .account-row {
   position: relative;
   display: flex;
   align-items: center;
   border-radius: 8px;
-  padding: 6px 2px 6px 9px;
-  margin-bottom: 7px;
+  padding: 4px 2px;
+  margin-bottom: 3px;
 }
 .account-row.chosen {
   background: #202331;
@@ -248,6 +242,7 @@ small {
   text-align: left;
 }
 .account-avatar {
+  flex-shrink: 0;
   width: 29px;
   height: 29px;
   border-radius: 9px;
@@ -309,6 +304,10 @@ small {
 }
 .account-more {
   width: 23px;
+}
+.account-toggle {
+  width: 20px;
+  flex-shrink: 0;
 }
 .sync-retry {
   width: 22px;
@@ -542,7 +541,13 @@ main {
   align-items: center;
   gap: 11px;
 }
-.list-heading h1 span {
+.list-heading h1 .list-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list-heading h1 span:last-child {
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0;
@@ -1502,7 +1507,6 @@ svg.starred {
 .brand-icon,
 .brand,
 .compose-button,
-.sidebar nav,
 .sidebar-bottom,
 .accounts-heading {
   flex-shrink: 0;
@@ -1514,18 +1518,12 @@ svg.starred {
 .compose-button {
   margin: 24px 4px 22px;
 }
-.sidebar nav {
-  gap: 3px;
-}
 .nav-item {
   height: 36px;
 }
 .accounts-heading {
   margin-top: 24px;
   margin-bottom: 8px;
-}
-.account-list {
-  min-height: 40px;
 }
 .sidebar-bottom {
   padding-top: 14px;
@@ -1569,29 +1567,42 @@ svg.starred {
   line-height: 1.6;
 }
 
-.server-folders {
-  overflow-y: auto;
-  flex: 0 1 220px;
-  min-height: 60px;
-  padding: 12px 16px;
-  border-top: 1px solid #292d3d;
+.account-folders {
+  margin: 2px 0 8px 17px;
+  border-inline-start: 1px solid #292d3d;
 }
-.server-folders .section-label {
-  display: block;
-  margin: 0 8px 10px;
-}
-.server-folders .nav-item {
+.account-folders .nav-item,
+.folder-group {
   width: 100%;
-  font-size: 12px;
+  height: 29px;
+  gap: 7px;
+  padding-inline: 12px 8px;
+  font-size: 11px;
 }
-.server-folders .nav-item span {
+.folder-group {
+  display: flex;
+  align-items: center;
+  color: #7b829b;
+}
+.account-folders svg {
+  flex-shrink: 0;
+}
+.account-folders span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.server-folders small {
-  color: #8d93a8;
-  font-size: 11px;
+@media (max-height: 768px) {
+  .sidebar {
+    padding-block: 15px 12px;
+  }
+  .compose-button {
+    margin-block: 14px 8px;
+  }
+  .accounts-heading {
+    margin-top: 10px;
+  }
 }
 .message-content > .attachments {
   margin-top: 20px;

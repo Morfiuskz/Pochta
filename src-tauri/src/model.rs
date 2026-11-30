@@ -186,4 +186,5 @@ pub struct Mailbox {
     pub name: String,
     pub display_name: String,
     pub kind: String,
+    pub delimiter: Option<String>,
 }

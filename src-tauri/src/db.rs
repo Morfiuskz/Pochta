@@ -1,5 +1,6 @@
 use crate::model::*;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::Path;
 pub fn err(_: rusqlite::Error) -> String {
     "Не удалось прочитать или сохранить локальный кэш".into()
@@ -121,6 +122,16 @@ pub fn remove_message(c: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 pub fn mailboxes(c: &Connection, account_id: &str) -> Result<Vec<Mailbox>> {
+    let delimiters = c
+        .query_row(
+            "SELECT data FROM ui WHERE key=?1",
+            [format!("mailbox-delimiters:{account_id}")],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(err)?
+        .and_then(|data| serde_json::from_str::<HashMap<String, String>>(&data).ok())
+        .unwrap_or_default();
     let mut q = c
         .prepare("SELECT name,kind FROM folders WHERE account_id=?1 ORDER BY name COLLATE NOCASE")
         .map_err(err)?;
@@ -129,6 +140,7 @@ pub fn mailboxes(c: &Connection, account_id: &str) -> Result<Vec<Mailbox>> {
             let name: String = r.get(0)?;
             Ok(Mailbox {
                 display_name: crate::mail::mailbox_display_name(&name),
+                delimiter: delimiters.get(&name).cloned(),
                 name,
                 kind: r.get(1)?,
             })
@@ -137,15 +149,11 @@ pub fn mailboxes(c: &Connection, account_id: &str) -> Result<Vec<Mailbox>> {
     rows.collect::<std::result::Result<Vec<_>, _>>()
         .map_err(err)
 }
-pub fn reconcile_folders(
-    c: &mut Connection,
-    account_id: &str,
-    folders: &[(String, String)],
-) -> Result<()> {
+pub fn reconcile_folders(c: &mut Connection, account_id: &str, folders: &[Mailbox]) -> Result<()> {
     let existing = mailboxes(c, account_id)?;
     let tx = c.transaction().map_err(err)?;
     for old in existing {
-        if !folders.iter().any(|(name, _)| *name == old.name) {
+        if !folders.iter().any(|folder| folder.name == old.name) {
             for m in folder_messages(&tx, account_id, &old.name)? {
                 remove_message(&tx, &m.id)?;
             }
@@ -156,9 +164,26 @@ pub fn reconcile_folders(
             .map_err(err)?;
         }
     }
-    for (name, kind) in folders {
-        tx.execute("INSERT INTO folders VALUES(?1,?2,?3,0) ON CONFLICT(account_id,name) DO UPDATE SET kind=excluded.kind", params![account_id, name, kind]).map_err(err)?;
+    for folder in folders {
+        tx.execute("INSERT INTO folders VALUES(?1,?2,?3,0) ON CONFLICT(account_id,name) DO UPDATE SET kind=excluded.kind", params![account_id, folder.name, folder.kind]).map_err(err)?;
     }
+    let delimiters: HashMap<_, _> = folders
+        .iter()
+        .filter_map(|folder| {
+            folder
+                .delimiter
+                .as_ref()
+                .map(|delimiter| (&folder.name, delimiter))
+        })
+        .collect();
+    tx.execute(
+        "INSERT OR REPLACE INTO ui VALUES(?1,?2)",
+        params![
+            format!("mailbox-delimiters:{account_id}"),
+            serde_json::to_string(&delimiters).unwrap()
+        ],
+    )
+    .map_err(err)?;
     tx.commit().map_err(err)
 }
 pub fn list(c: &Connection, q: Query) -> Result<Vec<Summary>> {
@@ -169,7 +194,7 @@ pub fn list(c: &Connection, q: Query) -> Result<Vec<Summary>> {
         .map(|s| format!("\"{}\"*", s.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(" AND ");
-    let mut stmt=c.prepare("SELECT m.data FROM messages m JOIN accounts a ON m.account_id=a.id WHERE json_extract(a.data,'$.enabled')=1 AND (?1='' OR m.account_id=?1) AND (?6='' OR (m.account_id=?1 AND m.folder=?6)) AND (?6!='' OR ?4!='' OR (?2='all' AND m.kind='inbox') OR (?2='starred' AND m.starred=1) OR m.kind=?2) AND (?3!='unread' OR m.unread=1) AND (?3!='attachments' OR m.attachments=1) AND (?4='' OR m.id IN (SELECT id FROM message_search WHERE message_search MATCH ?5)) ORDER BY m.date DESC LIMIT 1000").map_err(err)?;
+    let mut stmt=c.prepare("SELECT m.data FROM messages m JOIN accounts a ON m.account_id=a.id WHERE json_extract(a.data,'$.enabled')=1 AND (?1='' OR m.account_id=?1) AND (?6='' OR (m.account_id=?1 AND m.folder=?6)) AND (?6!='' OR (?1='' AND ?4!='') OR (?2='all' AND m.kind='inbox') OR (?2='starred' AND m.starred=1) OR m.kind=?2) AND (?3!='unread' OR m.unread=1) AND (?3!='attachments' OR m.attachments=1) AND (?4='' OR m.id IN (SELECT id FROM message_search WHERE message_search MATCH ?5)) ORDER BY m.date DESC LIMIT 1000").map_err(err)?;
     let rows = stmt
         .query_map(
             params![
@@ -276,8 +301,22 @@ mod tests {
         selected_folder.mailbox = custom.folder.clone();
         assert_eq!(list(&c, selected_folder).unwrap()[0].id, "custom");
         assert_eq!(list(&c, query("")).unwrap().len(), 1); // custom never leaks into INBOX
-        reconcile_folders(&mut c, &a.id, &[(custom.folder.clone(), "other".into())]).unwrap();
+        reconcile_folders(
+            &mut c,
+            &a.id,
+            &[Mailbox {
+                name: custom.folder.clone(),
+                display_name: custom.folder.clone(),
+                kind: "other".into(),
+                delimiter: Some(".".into()),
+            }],
+        )
+        .unwrap();
         assert_eq!(mailboxes(&c, &a.id).unwrap()[0].display_name, custom.folder);
+        assert_eq!(
+            mailboxes(&c, &a.id).unwrap()[0].delimiter.as_deref(),
+            Some(".")
+        );
         reconcile_folders(&mut c, &a.id, &[]).unwrap();
         assert!(message(&c, "custom").is_err());
 

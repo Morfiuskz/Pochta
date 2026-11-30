@@ -252,7 +252,7 @@ pub fn folder_kind(name: &str, attributes: &str) -> String {
     }
     .into()
 }
-fn folders<T: Read + Write>(s: &mut imap::Session<T>) -> Result<Vec<(String, String)>> {
+fn folders<T: Read + Write>(s: &mut imap::Session<T>) -> Result<Vec<crate::model::Mailbox>> {
     Ok(s.list(None, Some("*"))
         .map_err(imap_error)?
         .iter()
@@ -261,11 +261,11 @@ fn folders<T: Read + Write>(s: &mut imap::Session<T>) -> Result<Vec<(String, Str
                 .iter()
                 .any(|a| matches!(a, imap::types::NameAttribute::NoSelect))
         })
-        .map(|n| {
-            (
-                n.name().to_string(),
-                folder_kind(n.name(), &format!("{:?}", n.attributes())),
-            )
+        .map(|n| crate::model::Mailbox {
+            name: n.name().into(),
+            display_name: mailbox_display_name(n.name()),
+            kind: folder_kind(n.name(), &format!("{:?}", n.attributes())),
+            delimiter: n.delimiter().map(str::to_owned),
         })
         .collect())
 }
@@ -280,14 +280,17 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
             let mut prepared = Vec::new();
             let mut new_total = 0;
             let mut sync_folders = folders(s)?;
-            sync_folders.sort_by_key(|(_, kind)| if kind == "inbox" { 0 } else { 1 });
+            sync_folders.sort_by_key(|folder| folder.kind != "inbox");
             db::reconcile_folders(&mut c, &a.id, &sync_folders)?;
             if let Some(name) = mailbox {
-                if !sync_folders.iter().any(|(f, _)| f == name) {
+                if !sync_folders.iter().any(|f| f.name == name) {
                     return Err("Папка больше недоступна на сервере. Обновите список папок".into());
                 }
             }
-            for (folder, kind) in sync_folders {
+            for crate::model::Mailbox {
+                name: folder, kind, ..
+            } in sync_folders
+            {
                 if mailbox.is_some_and(|name| name != folder) {
                     continue;
                 }
@@ -448,10 +451,10 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                 let fs = folders(s)?;
                 let trash = fs
                     .iter()
-                    .find(|(_, k)| k == "trash")
-                    .map(|(n, _)| n.clone())
+                    .find(|f| f.kind == "trash")
+                    .map(|f| f.name.clone())
                     .unwrap_or("Trash".into());
-                if !fs.iter().any(|(n, _)| n == &trash) {
+                if !fs.iter().any(|f| f.name == trash) {
                     s.create(&trash).map_err(imap_error)?;
                 }
                 let caps = s.capabilities().map_err(imap_error)?;
@@ -493,10 +496,10 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
             let fs = folders(s)?;
             let sent = fs
                 .iter()
-                .find(|(_, k)| k == "sent")
-                .map(|(n, _)| n.clone())
+                .find(|f| f.kind == "sent")
+                .map(|f| f.name.clone())
                 .unwrap_or("Sent".into());
-            if !fs.iter().any(|(n, _)| n == &sent) {
+            if !fs.iter().any(|f| f.name == sent) {
                 s.create(&sent).map_err(imap_error)?;
             }
             s.append_with_flags(&sent, raw, &[imap::types::Flag::Seen])

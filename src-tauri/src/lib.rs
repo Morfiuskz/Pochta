@@ -213,6 +213,11 @@ fn clear_cache(c: &mut rusqlite::Connection, id: &str) -> Result<()> {
         .map_err(db::err)?;
     tx.execute("DELETE FROM folders WHERE account_id=?1", [id])
         .map_err(db::err)?;
+    tx.execute(
+        "DELETE FROM ui WHERE key=?1",
+        [format!("mailbox-delimiters:{id}")],
+    )
+    .map_err(db::err)?;
     tx.commit().map_err(db::err)?;
     Ok(())
 }
