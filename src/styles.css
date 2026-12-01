@@ -225,6 +225,7 @@ small {
 .account-row {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   border-radius: 8px;
   padding: 4px 2px;
@@ -293,8 +294,15 @@ small {
   color: #727990;
   margin-top: 5px;
 }
-.account-copy .account-sync-error {
-  color: #bd8f82;
+.account-sync-error {
+  flex: 0 0 100%;
+  padding: 2px 0 0 22px;
+  color: #c9a26e;
+  font-size: 9px;
+}
+.account-sync-error[hidden] {
+  display: block;
+  visibility: hidden;
 }
 .default-dot {
   width: 4px;
@@ -309,9 +317,18 @@ small {
   width: 20px;
   flex-shrink: 0;
 }
+.account-sync-slot {
+  flex: 0 0 22px;
+  display: grid;
+  place-items: center;
+}
+.account-sync-indicator {
+  display: flex;
+  color: #928abb;
+}
 .sync-retry {
   width: 22px;
-  color: #bd8f82;
+  color: #c9a26e;
 }
 .add-first {
   justify-content: start;
@@ -457,31 +474,6 @@ main {
   padding: 2px 5px;
   font-size: 9px;
   color: #7c839a;
-}
-.sync-state {
-  margin-left: auto;
-  font-size: 10px;
-  color: #80879c;
-  white-space: nowrap;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-.sync-state.warning {
-  color: #bd9a75;
-  max-width: 340px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.status-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #78a394;
-  box-shadow: 0 0 8px #78a39422;
-}
-.syncing {
-  background: #aca2ff;
 }
 .preview-banner {
   padding: 7px 29px;
@@ -840,15 +832,6 @@ main {
 .starred svg,
 svg.starred {
   fill: #d6b37430;
-}
-.list-bottom {
-  font-size: 9px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: #68718a;
-  padding: 14px 23px;
-  border-top: 1px solid #272b3b;
 }
 .list-empty {
   text-align: center;
@@ -1391,6 +1374,13 @@ svg.starred {
   align-items: center;
   gap: 12px;
   box-shadow: 0 10px 40px #0005;
+}
+.toast {
+  transition-property: opacity;
+}
+.toast.closing {
+  opacity: 0;
+  pointer-events: none;
 }
 .toast > span {
   white-space: pre-line;

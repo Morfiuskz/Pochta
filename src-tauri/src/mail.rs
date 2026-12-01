@@ -86,7 +86,9 @@ struct PreparedFolder {
 }
 fn imap_error(e: imap::Error) -> String {
     match e {
-        imap::Error::Io(_) => "IMAP: сеть недоступна или сервер не отвечает".into(),
+        imap::Error::Io(_) | imap::Error::ConnectionLost => {
+            "IMAP: сеть недоступна или сервер не отвечает".into()
+        }
         imap::Error::Tls(_) => "IMAP: ошибка TLS. Проверьте сервер и сертификат".into(),
         _ => "IMAP: сервер отклонил запрос. Проверьте подключение и доступ к папке".into(),
     }
@@ -172,9 +174,13 @@ fn login_run<T: Read + Write>(
                     token: p,
                 },
             )
-            .map_err(|_| match &a.auth {
-                AuthMethod::Oauth { provider } => crate::oauth::reauth_message(provider),
-                AuthMethod::Password => unreachable!(),
+            .map_err(|(error, _)| match (&a.auth, error) {
+                (AuthMethod::Oauth { provider }, imap::Error::No(ref reason))
+                    if !reason.to_ascii_uppercase().contains("[UNAVAILABLE]") =>
+                {
+                    crate::oauth::reauth_message(provider)
+                }
+                (_, error) => imap_error(error),
             })?
     } else {
         client.login(&a.imap.login, p).map_err(|_| "Неверный пароль или пароль приложения. Проверьте логин и разрешение IMAP; провайдер может требовать OAuth".to_string())?

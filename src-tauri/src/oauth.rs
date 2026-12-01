@@ -196,8 +196,9 @@ fn exchange(provider: &str, c: &Config, fields: &[(&str, &str)], email: &str) ->
         .post(url)
         .form(&request_fields)
         .send()
-        .map_err(|_| "Провайдер не выдал OAuth-токен. Проверьте сеть и повторите вход.")?;
+        .map_err(|_| "Провайдер не выдал OAuth-токен. Проверьте сеть и повторите попытку.")?;
     if !response.status().is_success() {
+        let client_error = response.status().is_client_error();
         let mut body = Vec::new();
         response
             .take(16385)
@@ -208,6 +209,15 @@ fn exchange(provider: &str, c: &Config, fields: &[(&str, &str)], email: &str) ->
         }
         let oauth: OAuthErrorResponse =
             serde_json::from_slice(&body).map_err(|_| "Провайдер отклонил OAuth token exchange")?;
+        if client_error
+            && fields.contains(&("grant_type", "refresh_token"))
+            && matches!(
+                oauth.error.as_str(),
+                "invalid_grant" | "invalid_token" | "interaction_required" | "login_required"
+            )
+        {
+            return Err(reauth_message(provider));
+        }
         let error: String = oauth
             .error
             .chars()
@@ -454,8 +464,7 @@ pub fn credential(a: &Account, kind: &str) -> Result<String> {
                 ("refresh_token", refresh),
             ],
             &a.email,
-        )
-        .map_err(|_| reauth_message(provider))?;
+        )?;
         if next.refresh_token.is_none() {
             next.refresh_token = t.refresh_token.take();
         }

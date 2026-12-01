@@ -7,7 +7,7 @@ import {
   ArrowDownToLine,
   ArrowUpDown,
   ArrowUpRight,
-  Check,
+  KeyRound,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   Star,
   Trash2,
+  TriangleAlert,
   X,
 } from "lucide-react";
 import type { Account, Compose, Message, Summary, Mailbox } from "./types";
@@ -39,6 +40,8 @@ import AccountModal from "./AccountModal";
 import ComposeModal from "./ComposeModal";
 import CustomDropdown from "./CustomDropdown";
 import { Modal } from "./Modal";
+import Toast, { type NoticeKind } from "./Toast";
+import { needsSignIn } from "./sync-status";
 import { mailboxTree, type MailboxNode } from "./mailbox-tree";
 const navigation = [
   ["inbox", "Входящие", Inbox],
@@ -208,19 +211,20 @@ export default function App() {
   const [rename, setRename] = useState<Account | null>(null);
   const [newName, setNewName] = useState("");
   const [remove, setRemove] = useState<Account | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(
-    null,
-  );
-  const [syncing, setSyncing] = useState(false);
-  const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
+  const [notices, setNotices] = useState<
+    { id: number; text: string; kind: NoticeKind }[]
+  >([]);
+  const notice = notices[0];
+  const noticeId = useRef(0);
+  const activeSyncs = useRef(new Set<string>());
+  const [syncingIds, setSyncingIds] = useState<ReadonlySet<string>>(new Set());
+  const syncing = syncingIds.size > 0;
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
   const [acting, setActing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [initialized, setInitialized] = useState(false);
-  const [lastSync, setLastSync] = useState("");
   const [images, setImages] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
-  const syncLock = useRef(false);
   const init = useRef(false);
   const request = useRef(0);
   const viewerRequest = useRef(0);
@@ -239,8 +243,17 @@ export default function App() {
     window.addEventListener("resize", fitToWindow);
     return () => window.removeEventListener("resize", fitToWindow);
   }, []);
-  const notify = useCallback(
-    (text: string, error = false) => setNotice({ text, error }),
+  const notify = useCallback((text: string, kind: NoticeKind = "info") => {
+    const entry = { id: ++noticeId.current, text, kind };
+    setNotices((current) =>
+      current.some((item) => item.text === text && item.kind === kind)
+        ? current
+        : [...current, entry],
+    );
+  }, []);
+  const closeNotice = useCallback(
+    (id: number) =>
+      setNotices((current) => current.filter((item) => item.id !== id)),
     [],
   );
   const startColumnResize = (
@@ -333,7 +346,7 @@ export default function App() {
           if (current)
             setCatalog((previous) => ({ ...previous, [a.id]: items }));
         } catch (e) {
-          if (current) notify(errorText(e), true);
+          if (current) notify(errorText(e), "error");
         }
       }),
     );
@@ -345,40 +358,39 @@ export default function App() {
   loadRef.current = load;
   const sync = useCallback(
     async (items: Account[], targetMailbox?: string) => {
-      if (syncLock.current) return;
-      syncLock.current = true;
-      setSyncing(true);
-      setSyncProgress(null);
-      const enabled = items.filter((a) => a.enabled);
-      const attempted = new Set(enabled.map((a) => a.id));
-      setSyncErrors((current) =>
-        Object.fromEntries(
-          Object.entries(current).filter(([id]) => !attempted.has(id)),
-        ),
-      );
-      let count = 0;
-      for (const a of enabled) {
-        setSyncProgress(null);
+      for (const account of items) {
+        if (!account.enabled || activeSyncs.current.has(account.id)) continue;
+        activeSyncs.current.add(account.id);
+        setSyncingIds(new Set(activeSyncs.current));
         try {
-          const onProgress = new Channel<SyncProgress>((progress) => {
-            setSyncProgress(progress);
-            void loadRef.current().catch((e) => notify(errorText(e), true));
+          const onProgress = new Channel<SyncProgress>(() => {
+            void loadRef.current().catch((e) => notify(errorText(e), "error"));
           });
           await api("sync_account", {
-            id: a.id,
+            id: account.id,
             onProgress,
             mailbox: targetMailbox ?? null,
           });
-          count++;
+          setSyncErrors((current) =>
+            Object.fromEntries(
+              Object.entries(current).filter(([id]) => id !== account.id),
+            ),
+          );
         } catch (e) {
           setSyncErrors((current) => ({
             ...current,
-            [a.id]: errorText(e),
+            [account.id]: errorText(e),
           }));
+        } finally {
+          activeSyncs.current.delete(account.id);
+          setSyncingIds(new Set(activeSyncs.current));
         }
       }
       const current = selectedRef.current;
-      if (current) {
+      if (
+        current &&
+        items.some((account) => account.id === current.accountId)
+      ) {
         const token = viewerRequest.current;
         try {
           const refreshed = await api<Message>("get_message", {
@@ -392,10 +404,6 @@ export default function App() {
           }
         }
       }
-      setSyncing(false);
-      setSyncProgress(null);
-      syncLock.current = false;
-      if (count) setLastSync("Обновлено только что");
     },
     [notify],
   );
@@ -436,7 +444,7 @@ export default function App() {
         setInitialized(true);
         await sync(a);
       } catch (e) {
-        notify(errorText(e), true);
+        notify(errorText(e), "error");
         setInitialized(true);
       }
     })();
@@ -469,13 +477,13 @@ export default function App() {
   }, [search]);
   useEffect(() => {
     if (!initialized) return;
-    void load().catch((e) => notify(errorText(e), true));
+    void load().catch((e) => notify(errorText(e), "error"));
   }, [initialized, load, syncing, notify]);
   useEffect(() => {
     if (initialized)
       void api("save_ui", {
         value: JSON.stringify({ accountId, folder, mailbox, expandedAccounts }),
-      }).catch((e) => notify(errorText(e), true));
+      }).catch((e) => notify(errorText(e), "error"));
   }, [accountId, folder, mailbox, expandedAccounts, initialized, notify]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -509,12 +517,12 @@ export default function App() {
           .then(() => {
             if (token === viewerRequest.current)
               setSelected((v) => (v ? { ...v, read: true } : v));
-            void loadRef.current().catch((e) => notify(errorText(e), true));
+            void loadRef.current().catch((e) => notify(errorText(e), "error"));
           })
-          .catch((e) => notify(errorText(e), true));
+          .catch((e) => notify(errorText(e), "error"));
       }
     } catch (e) {
-      notify(errorText(e), true);
+      notify(errorText(e), "error");
     } finally {
       if (token === viewerRequest.current) setLoading(false);
     }
@@ -543,7 +551,7 @@ export default function App() {
       await sync([saved]);
       await loadRef.current();
     } catch (e) {
-      notify(errorText(e), true);
+      notify(errorText(e), "error");
     } finally {
       setReauthorizing("");
     }
@@ -567,7 +575,7 @@ export default function App() {
       await api("message_action", { id: selected.id, action: kind });
       if (kind === "delete") {
         if (token === viewerRequest.current) resetViewer();
-        notify("Письмо перемещено в корзину");
+        notify("Письмо перемещено в корзину", "success");
         void sync(accounts.filter((a) => a.id === selected.accountId));
       } else {
         const updated = await api<Message>("get_message", { id: selected.id });
@@ -575,7 +583,7 @@ export default function App() {
       }
       await loadRef.current();
     } catch (e) {
-      notify(errorText(e), true);
+      notify(errorText(e), "error");
     } finally {
       setActing(false);
     }
@@ -597,7 +605,7 @@ export default function App() {
       setRename(null);
       setRemove(null);
     } catch (e) {
-      notify(errorText(e), true);
+      notify(errorText(e), "error");
     }
   }
   function newCompose() {
@@ -621,26 +629,6 @@ export default function App() {
     });
   }
   const activeAccount = accounts.find((a) => a.id === accountId);
-  const progressLabel = syncProgress
-    ? syncProgress.total !== null
-      ? `${syncProgress.loaded} / ${syncProgress.total}`
-      : `Загружено ${syncProgress.loaded} писем`
-    : "";
-  const syncErrorEntries = Object.entries(syncErrors).filter(([id]) =>
-    accounts.some((account) => account.id === id && account.enabled),
-  );
-  const syncErrorCount = syncErrorEntries.length;
-  const syncErrorDetails = syncErrorEntries
-    .map(([id, error]) => {
-      const account = accounts.find((item) => item.id === id);
-      return `${account ? accountLabel(account) : id}: ${error}`;
-    })
-    .join("\n");
-  const syncStatus = syncing
-    ? `Синхронизация…${progressLabel ? ` ${progressLabel}` : ""}`
-    : `${lastSync || "Локальный кэш"}${
-        syncErrorCount ? ` · Не обновлено: ${syncErrorCount}` : ""
-      }`;
   const title = mailbox
     ? mailboxes?.find((m) => m.name === mailbox)?.displayName || "Папка"
     : navigation.find((n) => n[0] === folder)?.[1] || "Входящие";
@@ -699,6 +687,10 @@ export default function App() {
           {accounts.map((a, i) => {
             const expanded = a.enabled && expandedAccounts.includes(a.id);
             const selectedAccount = a.id === accountId;
+            const busy = syncingIds.has(a.id);
+            const syncError = a.enabled ? syncErrors[a.id] : undefined;
+            const signIn =
+              !!syncError && needsSignIn(a.auth?.method, syncError);
             const Arrow = expanded ? ChevronDown : ChevronRight;
             return (
               <div key={a.id}>
@@ -740,36 +732,41 @@ export default function App() {
                           <span title="По умолчанию" className="default-dot" />
                         )}
                       </strong>
-                      {syncErrors[a.id] && a.enabled && (
-                        <small
-                          className="account-sync-error"
-                          title={syncErrors[a.id]}
-                        >
-                          {syncErrors[a.id]}
-                        </small>
-                      )}
                       {!a.enabled && <small>Отключён</small>}
                     </span>
                   </button>
-                  {syncErrors[a.id] && a.enabled && (
-                    <button
-                      className="icon-button sync-retry"
-                      aria-label={`${a.auth?.method === "oauth" ? "Войти снова" : "Повторить синхронизацию"} ${accountLabel(a)}`}
-                      title={
-                        a.auth?.method === "oauth"
-                          ? "Войти снова"
-                          : "Повторить синхронизацию"
-                      }
-                      disabled={syncing || !!reauthorizing}
-                      onClick={() =>
-                        a.auth?.method === "oauth"
-                          ? void loginAgain(a)
-                          : void sync([a])
-                      }
-                    >
-                      <RefreshCw size={13} />
-                    </button>
-                  )}
+                  <span className="account-sync-slot">
+                    {busy ? (
+                      <span
+                        className="account-sync-indicator"
+                        role="status"
+                        title="Синхронизация"
+                        aria-label="Синхронизация"
+                      >
+                        <LoaderCircle
+                          size={13}
+                          className="spin"
+                          aria-hidden="true"
+                        />
+                      </span>
+                    ) : syncError ? (
+                      <button
+                        className="icon-button sync-retry"
+                        aria-label={`${signIn ? "Войти снова" : "Повторить синхронизацию"} ${accountLabel(a)}`}
+                        title={syncError}
+                        disabled={signIn && !!reauthorizing}
+                        onClick={() =>
+                          signIn ? void loginAgain(a) : void sync([a])
+                        }
+                      >
+                        {signIn ? (
+                          <KeyRound size={13} />
+                        ) : (
+                          <TriangleAlert size={13} />
+                        )}
+                      </button>
+                    ) : null}
+                  </span>
                   <button
                     className="icon-button account-more"
                     aria-label={`Меню ${accountLabel(a)}`}
@@ -782,6 +779,18 @@ export default function App() {
                   >
                     <MoreHorizontal size={17} />
                   </button>
+                  {syncError && (
+                    <small
+                      className="account-sync-error"
+                      title={syncError}
+                      hidden={busy}
+                      role="status"
+                    >
+                      {signIn
+                        ? "Требуется повторный вход"
+                        : "Не удалось обновить"}
+                    </small>
+                  )}
                   {menu === a.id &&
                     createPortal(
                       <>
@@ -799,7 +808,9 @@ export default function App() {
                           style={{ left: menuAnchor.left }}
                         >
                           <button
-                            disabled={!a.enabled || syncing}
+                            disabled={
+                              !a.enabled || busy || reauthorizing === a.id
+                            }
                             onClick={() => {
                               setMenu("");
                               void sync([a]);
@@ -809,9 +820,7 @@ export default function App() {
                           </button>
                           {a.auth?.method === "oauth" && (
                             <button
-                              disabled={
-                                !a.enabled || syncing || !!reauthorizing
-                              }
+                              disabled={!a.enabled || busy || !!reauthorizing}
                               onClick={() => void loginAgain(a)}
                             >
                               {reauthorizing === a.id
@@ -913,7 +922,7 @@ export default function App() {
               className="author-link"
               onClick={() =>
                 void api("open_author_site").catch((error) =>
-                  notify(errorText(error), true),
+                  notify(errorText(error), "error"),
                 )
               }
             >
@@ -927,7 +936,7 @@ export default function App() {
                 aria-label={`Скачать новую версию v${update.version}`}
                 onClick={() =>
                   void api("open_update_release", { url: update.url }).catch(
-                    (error) => notify(errorText(error), true),
+                    (error) => notify(errorText(error), "error"),
                   )
                 }
               >
@@ -978,26 +987,6 @@ export default function App() {
               <kbd>Ctrl K</kbd>
             )}
           </div>
-          <div
-            className={`sync-state${syncErrorCount && !syncing ? " warning" : ""}`}
-            title={syncErrorDetails || syncStatus}
-          >
-            <span className={syncing ? "status-dot syncing" : "status-dot"} />
-            {syncStatus}
-          </div>
-          <button
-            className="icon-button"
-            title="Обновить почту"
-            disabled={syncing || !accounts.some((a) => a.enabled)}
-            onClick={() =>
-              void sync(
-                activeAccount ? [activeAccount] : accounts,
-                mailbox || undefined,
-              )
-            }
-          >
-            <RefreshCw size={18} className={syncing ? "spin" : ""} />
-          </button>
         </header>
         {!desktop && (
           <div className="preview-banner">
@@ -1036,16 +1025,18 @@ export default function App() {
                 />
                 <button
                   className="icon-button"
-                  title="Обновить"
-                  disabled={syncing || !accounts.some((a) => a.enabled)}
-                  onClick={() =>
-                    void sync(
-                      activeAccount ? [activeAccount] : accounts,
-                      mailbox || undefined,
-                    )
+                  title="Обновить текущую папку"
+                  disabled={
+                    !activeAccount?.enabled ||
+                    syncingIds.has(activeAccount.id) ||
+                    reauthorizing === activeAccount.id
                   }
+                  onClick={() => {
+                    if (activeAccount)
+                      void sync([activeAccount], queryMailbox || undefined);
+                  }}
                 >
-                  <RefreshCw size={17} className={syncing ? "spin" : ""} />
+                  <RefreshCw size={17} />
                 </button>
               </div>
             </div>
@@ -1148,23 +1139,6 @@ export default function App() {
                   </div>
                 )}
             </div>
-            <div className="list-bottom">
-              {syncing ? (
-                <>
-                  <LoaderCircle size={13} className="spin" />
-                  {progressLabel
-                    ? `Синхронизация… ${progressLabel}`
-                    : "Синхронизация…"}
-                </>
-              ) : syncErrorCount ? (
-                <>{syncErrorCount} аккаунт(а) временно не обновлены</>
-              ) : (
-                <>
-                  <ShieldCheck size={13} />
-                  Локальная почта · IMAP + SMTP
-                </>
-              )}
-            </div>
           </section>
           <div
             className={`column-resizer ${activeResizer === "message-list" ? "active" : ""}`}
@@ -1241,18 +1215,6 @@ export default function App() {
                   >
                     <Trash2 size={18} />
                   </button>
-                  <button
-                    className="icon-button"
-                    title="Обновить"
-                    disabled={syncing}
-                    onClick={() =>
-                      void sync(
-                        accounts.filter((a) => a.id === selected.accountId),
-                      )
-                    }
-                  >
-                    <RefreshCw size={17} className={syncing ? "spin" : ""} />
-                  </button>
                   <span className="spacer" />
                   <small>
                     {index >= 0 ? index + 1 : "—"} из {messages.length}
@@ -1318,7 +1280,7 @@ export default function App() {
                             void api("save_attachment", {
                               id: selected.id,
                               index: i,
-                            }).catch((e) => notify(errorText(e), true))
+                            }).catch((e) => notify(errorText(e), "error"))
                           }
                         >
                           <div className="file-icon">
@@ -1432,29 +1394,14 @@ export default function App() {
           </section>
         </div>
       </main>
-      {notice && (
-        <div
-          className={`toast ${notice.error ? "error" : ""}`}
-          role={notice.error ? "alert" : "status"}
-        >
-          {notice.error ? <Shield size={19} /> : <Check size={19} />}
-          <span>{notice.text}</span>
-          <button
-            className="icon-button"
-            title="Закрыть уведомление"
-            onClick={() => setNotice(null)}
-          >
-            <X size={17} />
-          </button>
-        </div>
-      )}
+      {notice && <Toast key={notice.id} {...notice} onClose={closeNotice} />}
       {accountModal && (
         <AccountModal
           account={accountModal === "new" ? undefined : accountModal}
           onClose={() => setAccountModal(null)}
           onSaved={async (a, shouldSync) => {
             await loadAccounts();
-            notify("Аккаунт сохранён");
+            notify("Аккаунт сохранён", "success");
             if (shouldSync) void sync([a]);
           }}
         />
@@ -1465,12 +1412,15 @@ export default function App() {
           accounts={accounts}
           onClose={() => {
             setCompose(null);
-            void load().catch((e) => notify(errorText(e), true));
+            void load().catch((e) => notify(errorText(e), "error"));
           }}
           onSent={(message) => {
             setCompose(null);
-            notify(message);
-            void load().catch((e) => notify(errorText(e), true));
+            notify(
+              message,
+              message === "Письмо отправлено" ? "success" : "info",
+            );
+            void load().catch((e) => notify(errorText(e), "error"));
             void sync(accounts);
           }}
         />
