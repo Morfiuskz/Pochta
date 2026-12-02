@@ -1,4 +1,4 @@
-name: Windows build
+name: Desktop build
 on:
   push:
     branches: [main]
@@ -39,9 +39,37 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - run: npm run tauri build -- --bundles dmg --target universal-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pochta-macOS-Universal
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, macos]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -50,8 +78,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Pochta-Windows-x64
-          path: release-assets
-      - name: Publish verified installer and checksum
+          path: release-assets/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pochta-macOS-Universal
+          path: release-assets/macos
+      - name: Publish verified installers and checksums
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,12 +91,16 @@ jobs:
           $ErrorActionPreference = "Stop"
           $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag/version mismatch" }
-          $installers = @(Get-ChildItem release-assets/*-setup.exe)
-          if ($installers.Count -ne 1) { throw "Expected one NSIS installer" }
-          $assetName = "Pochta_${version}_x64-setup.exe"
-          Rename-Item $installers[0].FullName $assetName
-          $asset = Join-Path release-assets $assetName
-          $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $assetName" | Set-Content release-assets/SHA256SUMS.txt -Encoding ascii
-          gh release create $env:GITHUB_REF_NAME $asset release-assets/SHA256SUMS.txt --verify-tag --title "Почта v$version" --notes-file "docs/releases/v$version.md"
+          $windows = @(Get-ChildItem release-assets/windows/*-setup.exe)
+          $macos = @(Get-ChildItem release-assets/macos/*.dmg)
+          if ($windows.Count -ne 1 -or $macos.Count -ne 1) { throw "Expected one installer per platform" }
+          $windowsName = "Pochta_${version}_x64-setup.exe"
+          $macosName = "Pochta_${version}_universal.dmg"
+          Move-Item $windows[0].FullName "release-assets/$windowsName"
+          Move-Item $macos[0].FullName "release-assets/$macosName"
+          @($windowsName, $macosName) | ForEach-Object {
+            $hash = (Get-FileHash "release-assets/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $_"
+          } | Set-Content release-assets/SHA256SUMS.txt -Encoding ascii
+          gh release create $env:GITHUB_REF_NAME "release-assets/$windowsName" "release-assets/$macosName" release-assets/SHA256SUMS.txt --verify-tag --title "Почта v$version" --notes-file "docs/releases/v$version.md"
           if ($LASTEXITCODE -ne 0) { throw "GitHub Release publication failed" }

@@ -38,6 +38,7 @@ import { accountDisplayName, accountLabel, reply, safeEmail } from "./mail-ui";
 import AccountModal from "./AccountModal";
 import ComposeModal from "./ComposeModal";
 import CustomDropdown from "./CustomDropdown";
+import { notifyNewMail } from "./notifications";
 import { Modal } from "./Modal";
 import Toast, { type NoticeKind } from "./Toast";
 import { needsSignIn } from "./sync-status";
@@ -433,6 +434,7 @@ export default function App() {
       items: Account[],
       target?: string | ((account: Account) => string),
       background = false,
+      systemNotification = false,
     ) => {
       const idle = activeSyncs.current.size === 0;
       const pending = items.filter(
@@ -460,11 +462,15 @@ export default function App() {
               if (!background) notify(errorText(e), "error");
             });
           });
-          await api("sync_account", {
+          const result = await api<string>("sync_account", {
             id: account.id,
             onProgress,
             mailbox: targetMailbox ?? null,
           });
+          if (systemNotification) {
+            const count = Number(result.match(/(\d+)$/)?.[1] || 0);
+            void notifyNewMail(accountDisplayName(account), count).catch(() => {});
+          }
           const finished = Date.now();
           folderAttempts.current.set(cacheKey, finished);
           setLastSync(finished);
@@ -527,6 +533,7 @@ export default function App() {
       (account) =>
         catalog[account.id]?.find((item) => item.kind === "inbox")?.name ||
         "INBOX",
+      true,
       true,
     );
     return true;
@@ -1156,7 +1163,7 @@ export default function App() {
                 <X size={15} />
               </button>
             ) : (
-              <kbd>Ctrl K</kbd>
+              <kbd>{navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
             )}
           </div>
           {syncStatus && (
