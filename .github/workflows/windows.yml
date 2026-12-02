@@ -60,6 +60,27 @@ jobs:
       - run: npm test
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: npm run tauri build -- --bundles dmg --target universal-apple-darwin
+      - name: Verify application inside the Universal DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          images=(src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          [[ ${#images[@]} -eq 1 && -f "${images[0]}" ]]
+          mount_point="$(mktemp -d)"
+          hdiutil attach "${images[0]}" -readonly -nobrowse -mountpoint "$mount_point"
+          trap 'hdiutil detach "$mount_point"' EXIT
+          apps=("$mount_point"/*.app)
+          [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]]
+          app="${apps[0]}"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          binary="$app/Contents/MacOS/$executable"
+          lipo -archs "$binary"
+          lipo -verify_arch arm64 x86_64 "$binary"
+          codesign --verify --deep --strict --all-architectures --verbose=2 "$app"
+          signature="$(codesign --display --verbose=4 "$app" 2>&1)"
+          printf '%s\n' "$signature"
+          grep -Fxq 'Signature=adhoc' <<< "$signature"
+          shasum -a 256 "${images[0]}"
       - uses: actions/upload-artifact@v4
         with:
           name: Pochta-macOS-Universal
