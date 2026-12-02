@@ -75,7 +75,7 @@ jobs:
           executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           binary="$app/Contents/MacOS/$executable"
           lipo -archs "$binary"
-          lipo -verify_arch arm64 x86_64 "$binary"
+          lipo "$binary" -verify_arch arm64 x86_64
           codesign --verify --deep --strict --all-architectures --verbose=2 "$app"
           signature="$(codesign --display --verbose=4 "$app" 2>&1)"
           printf '%s\n' "$signature"
