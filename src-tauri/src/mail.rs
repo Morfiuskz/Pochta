@@ -288,8 +288,13 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
             let mut sync_folders = folders(s)?;
             sync_folders.sort_by_key(|folder| folder.kind != "inbox");
             db::reconcile_folders(&mut c, &a.id, &sync_folders)?;
+            let matches_mailbox = |requested: &str, name: &str| {
+                requested == name
+                    || (requested.eq_ignore_ascii_case("INBOX")
+                        && name.eq_ignore_ascii_case("INBOX"))
+            };
             if let Some(name) = mailbox {
-                if !sync_folders.iter().any(|f| f.name == name) {
+                if !sync_folders.iter().any(|f| matches_mailbox(name, &f.name)) {
                     return Err("Папка больше недоступна на сервере. Обновите список папок".into());
                 }
             }
@@ -297,7 +302,7 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                 name: folder, kind, ..
             } in sync_folders
             {
-                if mailbox.is_some_and(|name| name != folder) {
+                if mailbox.is_some_and(|name| !matches_mailbox(name, &folder)) {
                     continue;
                 }
                 let mb = s.select(&folder).map_err(imap_error)?;

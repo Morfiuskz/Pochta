@@ -30,7 +30,6 @@ import {
   ShieldCheck,
   Star,
   Trash2,
-  TriangleAlert,
   X,
 } from "lucide-react";
 import type { Account, Compose, Message, Summary, Mailbox } from "./types";
@@ -42,6 +41,14 @@ import CustomDropdown from "./CustomDropdown";
 import { Modal } from "./Modal";
 import Toast, { type NoticeKind } from "./Toast";
 import { needsSignIn } from "./sync-status";
+import {
+  JUST_UPDATED,
+  SYNC_INTERVAL,
+  startAutoSync,
+  syncLabel,
+  type SyncJob,
+  type SyncProgress,
+} from "./sync-timing";
 import { mailboxTree, type MailboxNode } from "./mailbox-tree";
 const navigation = [
   ["inbox", "Входящие", Inbox],
@@ -97,10 +104,6 @@ function FolderBranch({
       />
     </div>
   ));
-}
-interface SyncProgress {
-  loaded: number;
-  total: number | null;
 }
 type MessageSort = "newest" | "oldest" | "sender-asc" | "sender-desc";
 const MESSAGE_SORT_OPTIONS: ReadonlyArray<{
@@ -220,6 +223,44 @@ export default function App() {
   const [syncingIds, setSyncingIds] = useState<ReadonlySet<string>>(new Set());
   const syncing = syncingIds.size > 0;
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
+  const [syncJobs, setSyncJobs] = useState<Record<string, SyncJob>>({});
+  const [folderPending, setFolderPending] = useState(false);
+  const folderAttempts = useRef(new Map<string, number>());
+  const poll = useRef<ReturnType<typeof startAutoSync> | null>(null);
+  const pollRun = useRef<() => boolean>(() => false);
+  const [lastSync, setLastSync] = useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem("pochta.lastSuccessfulSync"));
+      return Number.isFinite(saved) && saved > 0 && saved <= Date.now()
+        ? saved
+        : null;
+    } catch {
+      return null;
+    }
+  });
+  const [statusNow, setStatusNow] = useState(Date.now);
+  useEffect(() => {
+    if (lastSync === null) return;
+    try {
+      localStorage.setItem("pochta.lastSuccessfulSync", String(lastSync));
+    } catch {
+      // The current session still shows the last successful sync.
+    }
+    const update = () => setStatusNow(Date.now());
+    const now = Date.now();
+    const midnight = new Date(now);
+    midnight.setHours(24, 0, 0, 0);
+    const deadline =
+      now < lastSync + JUST_UPDATED
+        ? lastSync + JUST_UPDATED
+        : midnight.getTime();
+    const timer = window.setTimeout(update, deadline - now);
+    window.addEventListener("focus", update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", update);
+    };
+  }, [lastSync, statusNow]);
   const [acting, setActing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [initialized, setInitialized] = useState(false);
@@ -357,26 +398,60 @@ export default function App() {
   const loadRef = useRef(load);
   loadRef.current = load;
   const sync = useCallback(
-    async (items: Account[], targetMailbox?: string) => {
-      for (const account of items) {
-        if (!account.enabled || activeSyncs.current.has(account.id)) continue;
-        activeSyncs.current.add(account.id);
-        setSyncingIds(new Set(activeSyncs.current));
+    async (
+      items: Account[],
+      target?: string | ((account: Account) => string),
+      background = false,
+    ) => {
+      const idle = activeSyncs.current.size === 0;
+      const pending = items.filter(
+        (account) => account.enabled && !activeSyncs.current.has(account.id),
+      );
+      if (!pending.length) return;
+      for (const account of pending) activeSyncs.current.add(account.id);
+      setSyncingIds(new Set(activeSyncs.current));
+      setSyncJobs((current) => ({
+        ...(idle ? {} : current),
+        ...Object.fromEntries(pending.map(({ id }) => [id, {}])),
+      }));
+      for (const account of pending) {
+        const targetMailbox =
+          typeof target === "function" ? target(account) : target;
+        const cacheKey = JSON.stringify([account.id, targetMailbox || ""]);
+        if (targetMailbox) folderAttempts.current.set(cacheKey, Date.now());
         try {
-          const onProgress = new Channel<SyncProgress>(() => {
-            void loadRef.current().catch((e) => notify(errorText(e), "error"));
+          const onProgress = new Channel<SyncProgress>((progress) => {
+            setSyncJobs((current) => ({
+              ...current,
+              [account.id]: { ...current[account.id], progress },
+            }));
+            void loadRef.current().catch((e) => {
+              if (!background) notify(errorText(e), "error");
+            });
           });
           await api("sync_account", {
             id: account.id,
             onProgress,
             mailbox: targetMailbox ?? null,
           });
+          const finished = Date.now();
+          folderAttempts.current.set(cacheKey, finished);
+          setLastSync(finished);
+          setStatusNow(finished);
+          setSyncJobs((current) => ({
+            ...current,
+            [account.id]: { ...current[account.id], outcome: "success" },
+          }));
           setSyncErrors((current) =>
             Object.fromEntries(
               Object.entries(current).filter(([id]) => id !== account.id),
             ),
           );
         } catch (e) {
+          setSyncJobs((current) => ({
+            ...current,
+            [account.id]: { ...current[account.id], outcome: "error" },
+          }));
           setSyncErrors((current) => ({
             ...current,
             [account.id]: errorText(e),
@@ -388,8 +463,10 @@ export default function App() {
       }
       const current = selectedRef.current;
       if (
+        !background &&
         current &&
-        items.some((account) => account.id === current.accountId)
+        pending.some((account) => account.id === current.accountId) &&
+        !activeSyncs.current.has(current.accountId)
       ) {
         const token = viewerRequest.current;
         try {
@@ -407,6 +484,69 @@ export default function App() {
     },
     [notify],
   );
+  pollRun.current = () => {
+    if (activeSyncs.current.size || reauthorizing) return false;
+    const eligible = accounts.filter(
+      (account) =>
+        account.enabled &&
+        !needsSignIn(account.auth?.method, syncErrors[account.id] || ""),
+    );
+    void sync(
+      eligible,
+      (account) =>
+        catalog[account.id]?.find((item) => item.kind === "inbox")?.name ||
+        "INBOX",
+      true,
+    );
+    return true;
+  };
+  useEffect(() => {
+    if (!desktop || !initialized) return;
+    const scheduler = startAutoSync(() => pollRun.current());
+    poll.current = scheduler;
+    return () => {
+      scheduler.stop();
+      poll.current = null;
+    };
+  }, [initialized]);
+  useEffect(() => {
+    if (!syncing && !reauthorizing) poll.current?.check();
+  }, [syncing, reauthorizing]);
+  useEffect(() => {
+    if (!folderPending) return;
+    const account = accounts.find((a) => a.id === accountId && a.enabled);
+    if (!account || folder === "starred") {
+      setFolderPending(false);
+      return;
+    }
+    if (activeSyncs.current.has(accountId) || reauthorizing === accountId)
+      return;
+    const target = queryMailbox || (folder === "inbox" ? "INBOX" : "");
+    if (!target && !mailboxes) return;
+    setFolderPending(false);
+    if (
+      !target ||
+      needsSignIn(account.auth?.method, syncErrors[accountId] || "")
+    )
+      return;
+    const lastFull =
+      folderAttempts.current.get(JSON.stringify([accountId, ""])) ?? 0;
+    const lastFolder =
+      folderAttempts.current.get(JSON.stringify([accountId, target])) ?? 0;
+    if (Date.now() - Math.max(lastFull, lastFolder) >= SYNC_INTERVAL)
+      void sync([account], target, true);
+  }, [
+    folderPending,
+    accounts,
+    accountId,
+    folder,
+    queryMailbox,
+    mailboxes,
+    syncingIds,
+    reauthorizing,
+    syncErrors,
+    sync,
+  ]);
   useEffect(() => {
     if (init.current) return;
     init.current = true;
@@ -442,7 +582,7 @@ export default function App() {
           }
         }
         setInitialized(true);
-        await sync(a);
+        await sync(a, undefined, true);
       } catch (e) {
         notify(errorText(e), "error");
         setInitialized(true);
@@ -560,6 +700,7 @@ export default function App() {
     if (accountId !== id || folder !== f || mailbox !== path) {
       request.current++;
       setMessages([]);
+      setFolderPending(true);
     }
     setAccountId(id);
     setMailbox(path);
@@ -629,6 +770,12 @@ export default function App() {
     });
   }
   const activeAccount = accounts.find((a) => a.id === accountId);
+  const syncStatus = syncLabel(
+    Object.values(syncJobs),
+    accounts.some((account) => account.enabled && !!syncErrors[account.id]),
+    lastSync,
+    statusNow,
+  );
   const title = mailbox
     ? mailboxes?.find((m) => m.name === mailbox)?.displayName || "Папка"
     : navigation.find((n) => n[0] === folder)?.[1] || "Входящие";
@@ -735,38 +882,32 @@ export default function App() {
                       {!a.enabled && <small>Отключён</small>}
                     </span>
                   </button>
-                  <span className="account-sync-slot">
-                    {busy ? (
-                      <span
-                        className="account-sync-indicator"
-                        role="status"
-                        title="Синхронизация"
-                        aria-label="Синхронизация"
-                      >
-                        <LoaderCircle
-                          size={13}
-                          className="spin"
-                          aria-hidden="true"
-                        />
-                      </span>
-                    ) : syncError ? (
-                      <button
-                        className="icon-button sync-retry"
-                        aria-label={`${signIn ? "Войти снова" : "Повторить синхронизацию"} ${accountLabel(a)}`}
-                        title={syncError}
-                        disabled={signIn && !!reauthorizing}
-                        onClick={() =>
-                          signIn ? void loginAgain(a) : void sync([a])
-                        }
-                      >
-                        {signIn ? (
-                          <KeyRound size={13} />
-                        ) : (
-                          <TriangleAlert size={13} />
-                        )}
-                      </button>
-                    ) : null}
-                  </span>
+                  <button
+                    className={`icon-button account-refresh${syncError ? " warning" : ""}`}
+                    aria-label={`${signIn ? "Войти снова" : "Обновить почту"} · ${accountLabel(a)}`}
+                    title={
+                      busy
+                        ? "Синхронизация"
+                        : signIn
+                          ? "Войти снова"
+                          : "Обновить почту"
+                    }
+                    disabled={
+                      !a.enabled ||
+                      busy ||
+                      (signIn ? !!reauthorizing : reauthorizing === a.id)
+                    }
+                    aria-busy={busy}
+                    onClick={() =>
+                      signIn ? void loginAgain(a) : void sync([a])
+                    }
+                  >
+                    {signIn && !busy ? (
+                      <KeyRound size={13} />
+                    ) : (
+                      <RefreshCw size={13} className={busy ? "spin" : ""} />
+                    )}
+                  </button>
                   <button
                     className="icon-button account-more"
                     aria-label={`Меню ${accountLabel(a)}`}
@@ -987,6 +1128,14 @@ export default function App() {
               <kbd>Ctrl K</kbd>
             )}
           </div>
+          {syncStatus && (
+            <div
+              className={`topbar-status${syncing ? " active" : ""}`}
+              role="status"
+            >
+              {syncStatus}
+            </div>
+          )}
         </header>
         {!desktop && (
           <div className="preview-banner">
@@ -1023,21 +1172,6 @@ export default function App() {
                   value={messageSort}
                   onChange={setMessageSort}
                 />
-                <button
-                  className="icon-button"
-                  title="Обновить текущую папку"
-                  disabled={
-                    !activeAccount?.enabled ||
-                    syncingIds.has(activeAccount.id) ||
-                    reauthorizing === activeAccount.id
-                  }
-                  onClick={() => {
-                    if (activeAccount)
-                      void sync([activeAccount], queryMailbox || undefined);
-                  }}
-                >
-                  <RefreshCw size={17} />
-                </button>
               </div>
             </div>
             <div className="account-filter">

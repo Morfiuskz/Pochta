@@ -317,18 +317,17 @@ small {
   width: 20px;
   flex-shrink: 0;
 }
-.account-sync-slot {
-  flex: 0 0 22px;
-  display: grid;
-  place-items: center;
+.account-refresh {
+  flex: 0 0 20px;
+  width: 20px;
+  color: #8990a9;
 }
-.account-sync-indicator {
-  display: flex;
-  color: #928abb;
-}
-.sync-retry {
-  width: 22px;
+.account-refresh.warning {
   color: #c9a26e;
+}
+.account-refresh[aria-busy="true"] {
+  opacity: 1;
+  color: #a59ac9;
 }
 .add-first {
   justify-content: start;
@@ -447,6 +446,28 @@ main {
   border-bottom: 1px solid #282b39;
   gap: 20px;
   background: #151720;
+}
+.topbar-status {
+  margin-inline-start: auto;
+  color: #9ca1b8;
+  font-size: 11px;
+  text-align: end;
+}
+.topbar-status.active {
+  color: #b2adc8;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .topbar-status.active {
+    background: linear-gradient(105deg, #a8a1bf 36%, #ded5f2 50%, #a8a1bf 64%);
+    background-size: 240% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: sync-shimmer 3.8s linear infinite;
+  }
+}
+@keyframes sync-shimmer {
+  from { background-position: 100% 50%; }
+  to { background-position: 0 50%; }
 }
 .search-box {
   display: flex;
