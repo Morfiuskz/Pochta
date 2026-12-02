@@ -42,6 +42,12 @@ import { Modal } from "./Modal";
 import Toast, { type NoticeKind } from "./Toast";
 import { needsSignIn } from "./sync-status";
 import {
+  DEFAULT_TOPBAR_HEIGHT,
+  MAX_TOPBAR_HEIGHT,
+  MIN_TOPBAR_HEIGHT,
+  fitTopbarHeight,
+} from "./topbar-height";
+import {
   JUST_UPDATED,
   SYNC_INTERVAL,
   startAutoSync,
@@ -121,6 +127,7 @@ interface ColumnWidths {
 }
 const DEFAULT_COLUMN_WIDTHS: ColumnWidths = { sidebar: 246, messageList: 359 };
 const COLUMN_WIDTHS_KEY = "pochta.columnWidths";
+const TOPBAR_HEIGHT_KEY = "pochta.topbarHeight";
 const RESIZERS_WIDTH = 12;
 const availableColumnWidth = () =>
   Math.max(window.innerWidth, 1040) - RESIZERS_WIDTH;
@@ -198,8 +205,17 @@ export default function App() {
   const [messageSort, setMessageSort] = useState<MessageSort>("newest");
   const [columnWidths, setColumnWidths] =
     useState<ColumnWidths>(storedColumnWidths);
+  const [topbarHeight, setTopbarHeight] = useState(() => {
+    try {
+      return fitTopbarHeight(
+        JSON.parse(localStorage.getItem(TOPBAR_HEIGHT_KEY) ?? "null"),
+      );
+    } catch {
+      return DEFAULT_TOPBAR_HEIGHT;
+    }
+  });
   const [activeResizer, setActiveResizer] = useState<
-    "sidebar" | "message-list" | null
+    "sidebar" | "message-list" | "topbar" | null
   >(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -279,6 +295,13 @@ export default function App() {
     }
   }, [columnWidths]);
   useEffect(() => {
+    try {
+      localStorage.setItem(TOPBAR_HEIGHT_KEY, JSON.stringify(topbarHeight));
+    } catch {
+      // The current session still retains the chosen height.
+    }
+  }, [topbarHeight]);
+  useEffect(() => {
     const fitToWindow = () =>
       setColumnWidths((current) => fitColumnWidths(current));
     window.addEventListener("resize", fitToWindow);
@@ -297,18 +320,26 @@ export default function App() {
       setNotices((current) => current.filter((item) => item.id !== id)),
     [],
   );
-  const startColumnResize = (
-    target: "sidebar" | "message-list",
+  const startResize = (
+    target: "sidebar" | "message-list" | "topbar",
     event: React.PointerEvent<HTMLDivElement>,
   ) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    const startX = event.clientX;
+    const vertical = target === "topbar";
+    const start = vertical ? event.clientY : event.clientX;
     const startWidths = columnWidths;
+    const resizeClass = vertical ? "resizing-topbar" : "resizing-columns";
     setActiveResizer(target);
-    document.body.classList.add("resizing-columns");
+    document.body.classList.add(resizeClass);
     const move = (moveEvent: PointerEvent) => {
-      const delta = moveEvent.clientX - startX;
+      if (vertical) {
+        setTopbarHeight(
+          fitTopbarHeight(topbarHeight + moveEvent.clientY - start),
+        );
+        return;
+      }
+      const delta = moveEvent.clientX - start;
       const available = availableColumnWidth();
       setColumnWidths(
         target === "sidebar"
@@ -335,7 +366,7 @@ export default function App() {
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
       window.removeEventListener("blur", stop);
-      document.body.classList.remove("resizing-columns");
+      document.body.classList.remove(resizeClass);
       setActiveResizer(null);
     };
     window.addEventListener("pointermove", move);
@@ -1093,7 +1124,7 @@ export default function App() {
         aria-label="Изменить ширину боковой панели"
         aria-orientation="vertical"
         title="Перетащите для изменения ширины · Двойной щелчок — сброс"
-        onPointerDown={(event) => startColumnResize("sidebar", event)}
+        onPointerDown={(event) => startResize("sidebar", event)}
         onDoubleClick={() =>
           setColumnWidths((current) => ({
             ...current,
@@ -1106,7 +1137,7 @@ export default function App() {
         }
       />
       <main>
-        <header className="topbar">
+        <header className="topbar" style={{ height: topbarHeight }}>
           <div className="search-box">
             <Search size={19} />
             <input
@@ -1136,6 +1167,26 @@ export default function App() {
               {syncStatus}
             </div>
           )}
+          <div
+            className={`topbar-resizer${activeResizer === "topbar" ? " active" : ""}`}
+            role="separator"
+            aria-label="Изменить высоту верхней панели"
+            aria-orientation="horizontal"
+            aria-valuemin={MIN_TOPBAR_HEIGHT}
+            aria-valuemax={MAX_TOPBAR_HEIGHT}
+            aria-valuenow={topbarHeight}
+            title="Перетащите для изменения высоты · Двойной щелчок — сброс"
+            tabIndex={0}
+            onPointerDown={(event) => startResize("topbar", event)}
+            onDoubleClick={() => setTopbarHeight(DEFAULT_TOPBAR_HEIGHT)}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+              event.preventDefault();
+              setTopbarHeight((current) =>
+                fitTopbarHeight(current + (event.key === "ArrowDown" ? 8 : -8)),
+              );
+            }}
+          />
         </header>
         {!desktop && (
           <div className="preview-banner">
@@ -1149,30 +1200,26 @@ export default function App() {
             style={{ width: columnWidths.messageList }}
           >
             <div className="list-heading">
-              <div>
-                <span className="eyebrow">ВАША ПОЧТА, БЕЗ ЛИШНЕГО</span>
-                <h1>
-                  <span className="list-title" title={title}>
-                    {title}
-                  </span>
-                  <span>
-                    {messages.length +
-                      (!mailbox && folder === "drafts"
-                        ? visibleDrafts.length
-                        : 0)}
-                  </span>
-                </h1>
-              </div>
-              <div className="list-heading-actions">
-                <CustomDropdown
-                  className="sort-dropdown"
-                  ariaLabel="Сортировка писем"
-                  icon={<ArrowUpDown size={13} />}
-                  options={MESSAGE_SORT_OPTIONS}
-                  value={messageSort}
-                  onChange={setMessageSort}
-                />
-              </div>
+              <span className="eyebrow">ВАША ПОЧТА, БЕЗ ЛИШНЕГО</span>
+              <h1>
+                <span className="list-title" title={title}>
+                  {title}
+                </span>
+                <span>
+                  {messages.length +
+                    (!mailbox && folder === "drafts"
+                      ? visibleDrafts.length
+                      : 0)}
+                </span>
+              </h1>
+              <CustomDropdown
+                className="sort-dropdown"
+                ariaLabel="Сортировка писем"
+                icon={<ArrowUpDown size={13} />}
+                options={MESSAGE_SORT_OPTIONS}
+                value={messageSort}
+                onChange={setMessageSort}
+              />
             </div>
             <div className="account-filter">
               <span className="tiny-dot" />
@@ -1280,7 +1327,7 @@ export default function App() {
             aria-label="Изменить ширину списка писем"
             aria-orientation="vertical"
             title="Перетащите для изменения ширины · Двойной щелчок — сброс"
-            onPointerDown={(event) => startColumnResize("message-list", event)}
+            onPointerDown={(event) => startResize("message-list", event)}
             onDoubleClick={() =>
               setColumnWidths((current) => ({
                 ...current,

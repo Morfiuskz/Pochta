@@ -1,6 +1,6 @@
 [package]
 name = "morfius-mail"
-version = "0.1.2"
+version = "0.1.3"
 description = "Почта — локальный почтовый клиент IMAP и SMTP"
 authors = ["Morfius"]
 edition = "2021"

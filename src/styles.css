@@ -438,8 +438,9 @@ main {
   flex-direction: column;
 }
 .topbar {
+  position: relative;
   height: 77px;
-  min-height: 77px;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   padding: 0 29px;
@@ -454,20 +455,48 @@ main {
   text-align: end;
 }
 .topbar-status.active {
-  color: #b2adc8;
+  color: #a6a9b4;
 }
-@media (prefers-reduced-motion: no-preference) {
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .topbar-status.active {
-    background: linear-gradient(105deg, #a8a1bf 36%, #ded5f2 50%, #a8a1bf 64%);
+    background: linear-gradient(90deg, #a6a9b4 46%, #a78bfa 47.5%, #60a5fa 50%, #2dd4bf 52.5%, #a6a9b4 54%);
     background-size: 240% 100%;
+    background-repeat: no-repeat;
     background-clip: text;
     color: transparent;
-    animation: sync-shimmer 3.8s linear infinite;
+    animation: sync-shimmer 2.4s linear infinite;
   }
 }
 @keyframes sync-shimmer {
   from { background-position: 100% 50%; }
   to { background-position: 0 50%; }
+}
+.topbar-resizer {
+  position: absolute;
+  inset: auto 0 -4px;
+  height: 8px;
+  z-index: 4;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.topbar-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 3px 0 auto;
+  height: 1px;
+  background: #8279b7;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.topbar-resizer:hover::after,
+.topbar-resizer:focus-visible::after,
+.topbar-resizer.active::after {
+  opacity: 1;
+}
+.resizing-topbar,
+.resizing-topbar * {
+  cursor: ns-resize !important;
+  user-select: none !important;
 }
 .search-box {
   display: flex;
@@ -549,15 +578,14 @@ main {
   user-select: none !important;
 }
 .list-heading {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(40%, 154px);
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 9px 8px;
   padding: 27px 23px 15px;
 }
-.list-heading > div:first-child {
-  min-width: 0;
+.list-heading .eyebrow {
+  grid-column: 1 / -1;
 }
 .eyebrow {
   font-size: 8px;
@@ -569,7 +597,7 @@ main {
   font-size: 22px;
   font-weight: 620;
   letter-spacing: -0.6px;
-  margin-top: 9px;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 11px;
@@ -581,6 +609,7 @@ main {
   white-space: nowrap;
 }
 .list-heading h1 span:last-child {
+  flex-shrink: 0;
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0;
@@ -590,11 +619,8 @@ main {
   padding: 3px 7px;
   border-radius: 6px;
 }
-.list-heading-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
+.sort-dropdown .dropdown-trigger {
+  width: 100%;
 }
 .custom-dropdown {
   position: relative;
