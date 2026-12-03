@@ -64,6 +64,11 @@ export interface Summary extends Pick<
 > {
   snippet: string;
   hasAttachments: boolean;
+  recipient: RecipientLabel | null;
+}
+export interface RecipientLabel {
+  first: string;
+  others: number;
 }
 export interface Compose {
   id: string;
@@ -75,6 +80,9 @@ export interface Compose {
   attachments: Attachment[];
   inReplyTo: string;
   references: string;
+}
+export interface DraftSummary extends Compose {
+  recipient: RecipientLabel | null;
 }
 export interface Query {
   mailbox?: string;

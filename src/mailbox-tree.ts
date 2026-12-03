@@ -7,6 +7,36 @@ export interface MailboxNode {
   children: MailboxNode[];
 }
 
+export function mailboxSections(mailboxes: Mailbox[]) {
+  const identity = (name: string) =>
+    /^inbox$/i.test(name) ? "INBOX" : name;
+  const unique = new Map<string, Mailbox>();
+  for (const mailbox of mailboxes) {
+    const key = identity(mailbox.name);
+    if (!unique.has(key) || mailbox.name === "INBOX") unique.set(key, mailbox);
+  }
+  const standard = new Map<string, Mailbox>();
+  for (const mailbox of unique.values()) {
+    if (
+      mailbox.kind !== "other" &&
+      (!standard.has(mailbox.kind) || identity(mailbox.name) === "INBOX")
+    ) {
+      standard.set(mailbox.kind, mailbox);
+    }
+  }
+  const paths = new Set(
+    [...standard.values()].map((mailbox) => identity(mailbox.name)),
+  );
+  const prune = (nodes: MailboxNode[]): MailboxNode[] =>
+    nodes.flatMap((node) => {
+      const children = prune(node.children);
+      return paths.has(identity(node.path))
+        ? children
+        : [{ ...node, children }];
+    });
+  return { standard, custom: prune(mailboxTree([...unique.values()])) };
+}
+
 export function mailboxTree(mailboxes: Mailbox[]): MailboxNode[] {
   const roots: MailboxNode[] = [];
   for (const mailbox of mailboxes) {

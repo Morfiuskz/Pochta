@@ -230,25 +230,39 @@ pub fn mailbox_display_name(raw: &str) -> String {
     out.push_str(rest);
     out
 }
-pub fn folder_kind(name: &str, attributes: &str) -> String {
+fn special_use(
+    name: &str,
+    attributes: &[imap::types::NameAttribute<'_>],
+    host: &str,
+) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("INBOX") {
+        return Some("inbox");
+    }
+    for attribute in attributes {
+        let imap::types::NameAttribute::Custom(flag) = attribute else {
+            continue;
+        };
+        let kind = match flag.to_ascii_lowercase().as_str() {
+            "\\inbox" => "inbox",
+            "\\sent" => "sent",
+            "\\trash" => "trash",
+            "\\junk" => "spam",
+            "\\drafts" => "drafts",
+            "\\archive" => "archive",
+            "\\spam" if host.eq_ignore_ascii_case("imap.mail.ru") => "spam",
+            _ => continue,
+        };
+        return Some(kind);
+    }
+    None
+}
+
+fn fallback_folder_kind(name: &str, host: &str) -> &'static str {
     let n = mailbox_display_name(name).to_lowercase();
-    let at = attributes.to_lowercase();
-    if n == "inbox" {
-        return "inbox".into();
-    }
-    // SPECIAL-USE wins over localized/fallback names.
-    for (flag, kind) in [
-        ("sent", "sent"),
-        ("trash", "trash"),
-        ("junk", "spam"),
-        ("draft", "drafts"),
-        ("archive", "archive"),
-    ] {
-        if at.contains(flag) {
-            return kind.into();
-        }
-    }
     match n.as_str() {
+        "входящие" if host.eq_ignore_ascii_case("imap.mail.ru") => "inbox",
+        "[gmail]/sent mail" if host.eq_ignore_ascii_case("imap.gmail.com") => "sent",
+        "[gmail]/spam" if host.eq_ignore_ascii_case("imap.gmail.com") => "spam",
         "sent" | "sent items" | "sent messages" | "отправленные" => "sent",
         "trash" | "deleted items" | "deleted messages" | "корзина" => "trash",
         "spam" | "junk" | "junk e-mail" | "спам" => "spam",
@@ -256,21 +270,40 @@ pub fn folder_kind(name: &str, attributes: &str) -> String {
         "archive" | "архив" => "archive",
         _ => "other",
     }
-    .into()
 }
-fn folders<T: Read + Write>(s: &mut imap::Session<T>) -> Result<Vec<crate::model::Mailbox>> {
-    Ok(s.list(None, Some("*"))
-        .map_err(imap_error)?
-        .iter()
-        .filter(|n| {
-            !n.attributes()
-                .iter()
-                .any(|a| matches!(a, imap::types::NameAttribute::NoSelect))
+fn folders<T: Read + Write>(
+    s: &mut imap::Session<T>,
+    host: &str,
+) -> Result<Vec<crate::model::Mailbox>> {
+    let names = s.list(None, Some("*")).map_err(imap_error)?;
+    let selectable = names.iter().filter(|n| {
+        !n.attributes().iter().any(|attribute| match attribute {
+            imap::types::NameAttribute::NoSelect => true,
+            imap::types::NameAttribute::Custom(flag) => {
+                flag.eq_ignore_ascii_case("\\Noselect")
+                    || flag.eq_ignore_ascii_case("\\NonExistent")
+            }
+            _ => false,
         })
+    });
+    let identified: BTreeSet<_> = selectable
+        .clone()
+        .filter_map(|n| special_use(n.name(), n.attributes(), host))
+        .collect();
+    Ok(selectable
         .map(|n| crate::model::Mailbox {
             name: n.name().into(),
             display_name: mailbox_display_name(n.name()),
-            kind: folder_kind(n.name(), &format!("{:?}", n.attributes())),
+            kind: special_use(n.name(), n.attributes(), host)
+                .unwrap_or_else(|| {
+                    let fallback = fallback_folder_kind(n.name(), host);
+                    if identified.contains(fallback) {
+                        "other"
+                    } else {
+                        fallback
+                    }
+                })
+                .into(),
             delimiter: n.delimiter().map(str::to_owned),
         })
         .collect())
@@ -285,7 +318,7 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
             let mut c = db::open(path)?;
             let mut prepared = Vec::new();
             let mut new_total = 0;
-            let mut sync_folders = folders(s)?;
+            let mut sync_folders = folders(s, &a.imap.host)?;
             sync_folders.sort_by_key(|folder| folder.kind != "inbox");
             db::reconcile_folders(&mut c, &a.id, &sync_folders)?;
             let matches_mailbox = |requested: &str, name: &str| {
@@ -459,7 +492,7 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                             .into(),
                     );
                 }
-                let fs = folders(s)?;
+                let fs = folders(s, &a.imap.host)?;
                 let trash = fs
                     .iter()
                     .find(|f| f.kind == "trash")
@@ -504,7 +537,7 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
             Ok("Готово".into())
         }
         Job::Append(raw) => {
-            let fs = folders(s)?;
+            let fs = folders(s, &a.imap.host)?;
             let sent = fs
                 .iter()
                 .find(|f| f.kind == "sent")
@@ -797,15 +830,33 @@ mod tests {
     }
     #[test]
     fn mapping() {
-        assert_eq!(folder_kind("[Gmail]/Sent Mail", "Sent"), "sent");
-        assert_eq!(folder_kind("INBOX", ""), "inbox");
-        assert_eq!(folder_kind("Deleted Items", ""), "trash");
-        assert_eq!(folder_kind("Projects", ""), "other");
-        assert_eq!(folder_kind("Projects/Sent", ""), "other");
-        assert_eq!(folder_kind("Корзина", "Sent"), "sent");
-        assert_eq!(folder_kind("[Gmail]/All Mail", "All"), "other");
-        assert_eq!(folder_kind("Yandex/Работа", ""), "other");
-        assert_eq!(folder_kind("Mail.ru.Работа", ""), "other");
+        let role =
+            |name, flag, host| special_use(name, &[imap::types::NameAttribute::from(flag)], host);
+        assert_eq!(role("Inbox", "", ""), Some("inbox"));
+        assert_eq!(role("Incoming", "\\Inbox", ""), Some("inbox"));
+        assert_eq!(role("Корзина", "\\sEnT", ""), Some("sent"));
+        assert_eq!(role("Projects", "\\Unsent", ""), None);
+        assert_eq!(role("Junk", "\\Spam", "IMAP.MAIL.RU"), Some("spam"));
+        assert_eq!(role("Junk", "\\Spam", "imap.example.org"), None);
+        assert_eq!(
+            fallback_folder_kind("&BCEEPwQwBDw-", "imap.mail.ru"),
+            "spam"
+        );
+        assert_eq!(fallback_folder_kind("Входящие", "imap.mail.ru"), "inbox");
+        assert_eq!(
+            fallback_folder_kind("Входящие", "imap.example.org"),
+            "other"
+        );
+        assert_eq!(fallback_folder_kind("Deleted Items", ""), "trash");
+        assert_eq!(fallback_folder_kind("Projects/Sent", ""), "other");
+        assert_eq!(
+            fallback_folder_kind("[Gmail]/Sent Mail", "imap.gmail.com"),
+            "sent"
+        );
+        assert_eq!(
+            fallback_folder_kind("[Gmail]/All Mail", "imap.gmail.com"),
+            "other"
+        );
         assert_eq!(
             mailbox_display_name("&BCAEMAQxBD4EQgQw-/2026"),
             "Работа/2026"

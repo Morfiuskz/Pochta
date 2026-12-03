@@ -32,9 +32,25 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Account, Compose, Message, Summary, Mailbox } from "./types";
+import type {
+  Account,
+  Compose,
+  DraftSummary,
+  Message,
+  Summary,
+  Mailbox,
+} from "./types";
 import { api, desktop, errorText } from "./api";
-import { accountDisplayName, accountLabel, reply, safeEmail } from "./mail-ui";
+import {
+  accountBadge,
+  accountDisplayName,
+  accountLabel,
+  correspondent,
+  dateLabel,
+  recipientText,
+  reply,
+  safeEmail,
+} from "./mail-ui";
 import AccountModal from "./AccountModal";
 import ComposeModal from "./ComposeModal";
 import CustomDropdown from "./CustomDropdown";
@@ -56,7 +72,7 @@ import {
   type SyncJob,
   type SyncProgress,
 } from "./sync-timing";
-import { mailboxTree, type MailboxNode } from "./mailbox-tree";
+import { mailboxSections, type MailboxNode } from "./mailbox-tree";
 const navigation = [
   ["inbox", "Входящие", Inbox],
   ["starred", "Помеченные", Star],
@@ -91,7 +107,13 @@ function FolderBranch({
           }}
         >
           <Folder size={15} />
-          <span>{node.label}</span>
+          <span>
+            {depth === 0 &&
+            (node.mailbox.kind !== "other" ||
+              navigation.some(([, label]) => label === node.label))
+              ? `${node.label} (IMAP)`
+              : node.label}
+          </span>
         </button>
       ) : (
         <div
@@ -119,8 +141,8 @@ const MESSAGE_SORT_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "newest", label: "Новые сначала" },
   { value: "oldest", label: "Старые сначала" },
-  { value: "sender-asc", label: "Отправитель A–Z" },
-  { value: "sender-desc", label: "Отправитель Z–A" },
+  { value: "sender-asc", label: "Участник А–Я" },
+  { value: "sender-desc", label: "Участник Я–А" },
 ];
 interface ColumnWidths {
   sidebar: number;
@@ -168,13 +190,6 @@ const senderCollator = new Intl.Collator(["ru", "en"], {
   sensitivity: "base",
   numeric: true,
 });
-const senderLabel = (message: Summary) =>
-  (message.sender.trim() || message.senderEmail.trim()).normalize("NFKC");
-const dateLabel = (n: number) =>
-  new Date(n * 1000).toLocaleDateString("ru-RU", {
-    day: "numeric",
-    month: "short",
-  });
 const initials = (s: string) =>
   s
     .split(/[\s@.]+/)
@@ -189,17 +204,27 @@ export default function App() {
     null,
   );
   const [messages, setMessages] = useState<Summary[]>([]);
-  const [drafts, setDrafts] = useState<Compose[]>([]);
+  const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [accountId, setAccountId] = useState("");
+  const multipleAccounts =
+    accounts.filter((account) => account.enabled).length > 1;
+  const combined = !accountId && multipleAccounts;
   const [folder, setFolder] = useState("inbox");
   const [mailbox, setMailbox] = useState("");
   const [catalog, setCatalog] = useState<Record<string, Mailbox[]>>({});
   const [expandedAccounts, setExpandedAccounts] = useState<string[]>([]);
+  const sections = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(catalog).map(([id, mailboxes]) => [
+          id,
+          mailboxSections(mailboxes),
+        ]),
+      ),
+    [catalog],
+  );
   const mailboxes = catalog[accountId];
-  const standardMailbox =
-    folder === "starred"
-      ? undefined
-      : mailboxes?.find((m) => m.kind === folder);
+  const standardMailbox = sections[accountId]?.standard.get(folder);
   const queryMailbox = mailbox || standardMailbox?.name || "";
   const [reauthorizing, setReauthorizing] = useState("");
   const [filter, setFilter] = useState("all");
@@ -390,7 +415,7 @@ export default function App() {
   const load = useCallback(async () => {
     const n = ++request.current;
     const [ms, ds] = await Promise.all([
-      accountId
+      accountId || combined
         ? api<Summary[]>("list_messages", {
             query: {
               accountId,
@@ -401,13 +426,13 @@ export default function App() {
             },
           })
         : Promise.resolve([]),
-      api<Compose[]>("list_drafts"),
+      api<DraftSummary[]>("list_drafts"),
     ]);
     if (n === request.current) {
       setMessages(ms);
       setDrafts(ds);
     }
-  }, [accountId, folder, queryMailbox, filter, query]);
+  }, [accountId, combined, folder, queryMailbox, filter, query]);
   useEffect(() => {
     let current = true;
     void Promise.all(
@@ -530,9 +555,7 @@ export default function App() {
     );
     void sync(
       eligible,
-      (account) =>
-        catalog[account.id]?.find((item) => item.kind === "inbox")?.name ||
-        "INBOX",
+      (account) => sections[account.id]?.standard.get("inbox")?.name || "INBOX",
       true,
       true,
     );
@@ -605,7 +628,12 @@ export default function App() {
         const ui = JSON.parse(stored);
         const remembered = a.find((x) => x.id === ui.accountId && x.enabled);
         const first = remembered || a.find((x) => x.enabled);
-        setAccountId(first?.id || "");
+        setAccountId(
+          ui.accountId === "" &&
+            a.filter((account) => account.enabled).length > 1
+            ? ""
+            : first?.id || "",
+        );
         const expanded = Array.isArray(ui.expandedAccounts)
           ? a.filter((x) => ui.expandedAccounts.includes(x.id)).map((x) => x.id)
           : first
@@ -630,7 +658,8 @@ export default function App() {
   useEffect(() => {
     if (!initialized) return;
     const enabled = accounts.filter((a) => a.enabled);
-    const missingAccount = !enabled.some((a) => a.id === accountId);
+    const missingAccount =
+      !combined && !enabled.some((a) => a.id === accountId);
     const missingMailbox =
       mailbox && mailboxes && !mailboxes.some((m) => m.name === mailbox);
     if (!missingAccount && !missingMailbox) return;
@@ -648,7 +677,7 @@ export default function App() {
       setExpandedAccounts((ids) =>
         ids.includes(fallback) ? ids : [...ids, fallback],
       );
-  }, [initialized, accounts, accountId, mailbox, mailboxes]);
+  }, [initialized, accounts, accountId, combined, mailbox, mailboxes]);
   useEffect(() => {
     const id = setTimeout(() => setQuery(search), 200);
     return () => clearTimeout(id);
@@ -807,16 +836,17 @@ export default function App() {
       references: "",
     });
   }
-  const activeAccount = accounts.find((a) => a.id === accountId);
   const syncStatus = syncLabel(
     Object.values(syncJobs),
     accounts.some((account) => account.enabled && !!syncErrors[account.id]),
     lastSync,
     statusNow,
   );
-  const title = mailbox
-    ? mailboxes?.find((m) => m.name === mailbox)?.displayName || "Папка"
-    : navigation.find((n) => n[0] === folder)?.[1] || "Входящие";
+  const title = combined
+    ? "Все входящие"
+    : mailbox
+      ? mailboxes?.find((m) => m.name === mailbox)?.displayName || "Папка"
+      : navigation.find((n) => n[0] === folder)?.[1] || "Входящие";
   const visibleDrafts = drafts.filter(
     (d) =>
       (!accountId || d.accountId === accountId) &&
@@ -833,7 +863,10 @@ export default function App() {
     sorted.sort((a, b) => {
       if (messageSort === "newest") return b.date - a.date;
       if (messageSort === "oldest") return a.date - b.date;
-      const bySender = senderCollator.compare(senderLabel(a), senderLabel(b));
+      const bySender = senderCollator.compare(
+        (a.recipient?.first || correspondent(a)).normalize("NFKC"),
+        (b.recipient?.first || correspondent(b)).normalize("NFKC"),
+      );
       if (bySender !== 0)
         return messageSort === "sender-asc" ? bySender : -bySender;
       return b.date - a.date;
@@ -869,6 +902,16 @@ export default function App() {
           </button>
         </div>
         <div className="account-list">
+          {multipleAccounts && (
+            <button
+              className={`nav-item ${combined ? "active" : ""}`}
+              aria-current={combined ? "page" : undefined}
+              onClick={() => navigate("", "inbox")}
+            >
+              <Inbox size={15} />
+              <span>Все входящие</span>
+            </button>
+          )}
           {accounts.map((a, i) => {
             const expanded = a.enabled && expandedAccounts.includes(a.id);
             const selectedAccount = a.id === accountId;
@@ -1070,9 +1113,7 @@ export default function App() {
                       );
                     })}
                     <FolderBranch
-                      nodes={mailboxTree(
-                        (catalog[a.id] || []).filter((m) => m.kind === "other"),
-                      )}
+                      nodes={sections[a.id]?.custom || []}
                       selected={selectedAccount ? mailbox : ""}
                       onSelect={(m) => navigate(a.id, "other", m.name)}
                     />
@@ -1228,15 +1269,6 @@ export default function App() {
                 onChange={setMessageSort}
               />
             </div>
-            <div className="account-filter">
-              <span className="tiny-dot" />
-              <span
-                className="account-filter-label"
-                title={activeAccount?.email}
-              >
-                {activeAccount ? activeAccount.email : "Аккаунт не выбран"}
-              </span>
-            </div>
             <div className="tabs">
               {[
                 ["all", "Все"],
@@ -1262,7 +1294,9 @@ export default function App() {
                     onClick={() => setCompose(d)}
                   >
                     <div className="card-top">
-                      <strong>Кому: {d.to || "Получатель не указан"}</strong>
+                      <span className="sender-name">
+                        <strong>{recipientText(d.recipient)}</strong>
+                      </span>
                       <FileText size={14} />
                     </div>
                     <h3>{d.subject || "Без темы"}</h3>
@@ -1270,32 +1304,39 @@ export default function App() {
                     <span className="account-tag">Локальный черновик</span>
                   </button>
                 ))}
-              {sortedMessages.map((m) => (
-                <button
-                  className={`message-card ${m.id === selectedId ? "selected" : ""} ${!m.read ? "unread" : ""}`}
-                  key={m.id}
-                  onClick={() => void choose(m)}
-                >
-                  <div className="card-top">
-                    <span className="sender-name">
-                      {!m.read && <i />}
-                      <strong>{m.sender || m.senderEmail}</strong>
-                    </span>
-                    <time>{dateLabel(m.date)}</time>
-                  </div>
-                  <h3>{m.subject || "Без темы"}</h3>
-                  <p>{m.snippet || "Нет текстового предпросмотра"}</p>
-                  <div className="card-bottom">
-                    <span className="account-tag">
-                      {accounts.find((a) => a.id === m.accountId)?.name}
-                    </span>
-                    <span>
-                      {m.hasAttachments && <Paperclip size={13} />}{" "}
-                      {m.starred && <Star size={13} className="starred" />}
-                    </span>
-                  </div>
-                </button>
-              ))}
+              {sortedMessages.map((m) => {
+                const badge = accountBadge(accountId, accounts, m.accountId);
+                return (
+                  <button
+                    className={`message-card ${m.id === selectedId ? "selected" : ""} ${!m.read ? "unread" : ""}`}
+                    key={m.id}
+                    onClick={() => void choose(m)}
+                  >
+                    <div className="card-top">
+                      <span className="sender-name">
+                        {!m.read && <i />}
+                        <strong>{correspondent(m)}</strong>
+                      </span>
+                      <time>{dateLabel(m.date)}</time>
+                    </div>
+                    <h3>{m.subject || "Без темы"}</h3>
+                    <p>{m.snippet || "Нет текстового предпросмотра"}</p>
+                    {(badge || m.hasAttachments || m.starred) && (
+                      <div className="card-bottom">
+                        {badge && (
+                          <span className="account-tag" title={badge}>
+                            {badge}
+                          </span>
+                        )}
+                        <span>
+                          {m.hasAttachments && <Paperclip size={13} />}{" "}
+                          {m.starred && <Star size={13} className="starred" />}
+                        </span>
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
               {!messages.length &&
                 !(!mailbox && folder === "drafts" && visibleDrafts.length) && (
                   <div className="list-empty">

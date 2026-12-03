@@ -578,14 +578,14 @@ main {
   user-select: none !important;
 }
 .list-heading {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) min(40%, 154px);
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px 8px;
   padding: 27px 23px 15px;
 }
 .list-heading .eyebrow {
-  grid-column: 1 / -1;
+  flex-basis: 100%;
 }
 .eyebrow {
   font-size: 8px;
@@ -598,15 +598,15 @@ main {
   font-weight: 620;
   letter-spacing: -0.6px;
   min-width: 0;
+  max-width: 100%;
+  flex: 1 0 auto;
   display: flex;
   align-items: center;
   gap: 11px;
 }
 .list-heading h1 .list-title {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .list-heading h1 span:last-child {
   flex-shrink: 0;
@@ -618,6 +618,10 @@ main {
   border: 1px solid #34384b;
   padding: 3px 7px;
   border-radius: 6px;
+}
+.sort-dropdown {
+  flex: 0 0 132px;
+  margin-inline-start: auto;
 }
 .sort-dropdown .dropdown-trigger {
   width: 100%;
@@ -727,22 +731,6 @@ main {
   left: 0;
   right: 0;
   width: auto;
-}
-.account-filter {
-  display: flex;
-  align-items: center;
-  margin: 0 23px 20px;
-  gap: 8px;
-  width: calc(100% - 46px);
-  color: #868ea7;
-}
-.account-filter-label {
-  max-width: 270px;
-  color: #9aa1b7;
-  font-size: 10px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .tiny-dot {
   width: 5px;
@@ -865,6 +853,13 @@ main {
 .card-bottom > span:last-child {
   display: flex;
   gap: 7px;
+  margin-inline-start: auto;
+}
+.card-bottom .account-tag {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .account-tag {
   font-size: 8px;

@@ -369,7 +369,7 @@ fn save_draft(state: tauri::State<State>, draft: Compose) -> Result<()> {
     Ok(())
 }
 #[tauri::command]
-fn list_drafts(state: tauri::State<State>) -> Result<Vec<Compose>> {
+fn list_drafts(state: tauri::State<State>) -> Result<Vec<DraftSummary>> {
     let c = db::open(&state.path)?;
     let mut q = c
         .prepare("SELECT data FROM drafts ORDER BY rowid DESC")
@@ -378,7 +378,8 @@ fn list_drafts(state: tauri::State<State>) -> Result<Vec<Compose>> {
         .query_map([], |r| r.get::<_, String>(0))
         .map_err(db::err)?;
     rows.map(|r| {
-        serde_json::from_str(&r.map_err(db::err)?)
+        serde_json::from_str::<Compose>(&r.map_err(db::err)?)
+            .map(DraftSummary::from)
             .map_err(|_| "Не удалось прочитать черновик".into())
     })
     .collect()

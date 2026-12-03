@@ -1,5 +1,45 @@
 import DOMPurify from "dompurify";
-import type { Account, Compose, Message } from "./types";
+import type {
+  Account,
+  Compose,
+  Message,
+  RecipientLabel,
+  Summary,
+} from "./types";
+
+export function recipientText(recipient: RecipientLabel | null) {
+  if (!recipient) return "Получатель не указан";
+  return recipient.others
+    ? `${recipient.first} +${recipient.others}`
+    : recipient.first;
+}
+
+export function correspondent(
+  message: Pick<Summary, "kind" | "sender" | "senderEmail" | "recipient">,
+) {
+  return message.kind === "sent" || message.kind === "drafts"
+    ? recipientText(message.recipient)
+    : message.sender.trim() || message.senderEmail.trim();
+}
+
+export function accountBadge(
+  accountId: string,
+  accounts: Account[],
+  messageAccountId: string,
+) {
+  if (accountId || accounts.filter((account) => account.enabled).length < 2)
+    return undefined;
+  return accounts.find(
+    (account) => account.enabled && account.id === messageAccountId,
+  )?.email;
+}
+
+export function dateLabel(timestamp: number, now = new Date()) {
+  const date = new Date(timestamp * 1000);
+  return date.toDateString() === now.toDateString()
+    ? date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+    : date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+}
 export function accountDisplayName(account: Pick<Account, "name" | "email">) {
   const name = account.name.trim();
   const email = account.email.trim();

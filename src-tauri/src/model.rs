@@ -84,6 +84,7 @@ pub struct Summary {
     pub kind: String,
     pub sender: String,
     pub sender_email: String,
+    pub recipient: Option<RecipientLabel>,
     pub subject: String,
     pub snippet: String,
     pub date: i64,
@@ -94,6 +95,9 @@ pub struct Summary {
 impl From<Message> for Summary {
     fn from(m: Message) -> Self {
         Self {
+            recipient: matches!(m.kind.as_str(), "sent" | "drafts")
+                .then(|| recipient_label(&m.to, &m.cc))
+                .flatten(),
             id: m.id,
             account_id: m.account_id,
             kind: m.kind,
@@ -127,6 +131,47 @@ pub struct Compose {
     pub attachments: Vec<Attachment>,
     pub in_reply_to: String,
     pub references: String,
+}
+#[derive(Serialize)]
+pub struct RecipientLabel {
+    pub first: String,
+    pub others: usize,
+}
+
+fn recipient_label(to: &str, cc: &str) -> Option<RecipientLabel> {
+    use mailparse::MailAddr;
+
+    let mut recipients = [to, cc]
+        .into_iter()
+        .filter_map(|header| mailparse::addrparse(header).ok())
+        .flat_map(|addresses| addresses.into_inner())
+        .flat_map(|address| match address {
+            MailAddr::Single(item) => vec![item],
+            MailAddr::Group(group) => group.addrs,
+        });
+    let first = recipients.next()?;
+    Some(RecipientLabel {
+        first: first
+            .display_name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(first.addr),
+        others: recipients.count(),
+    })
+}
+
+#[derive(Serialize)]
+pub struct DraftSummary {
+    #[serde(flatten)]
+    pub draft: Compose,
+    pub recipient: Option<RecipientLabel>,
+}
+
+impl From<Compose> for DraftSummary {
+    fn from(draft: Compose) -> Self {
+        // The compose form accepts semicolons as address separators, as does SMTP submission.
+        let recipient = recipient_label(&draft.to.replace(';', ","), &draft.cc.replace(';', ","));
+        Self { draft, recipient }
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +207,20 @@ pub fn validate(a: &Account) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recipient_label_reads_rfc_address_lists() {
+        let label = recipient_label(
+            "\"Smith, Jane\" <jane@example.org>, Team: a@example.org, b@example.org;",
+            "c@example.org",
+        )
+        .unwrap();
+        assert_eq!(label.first, "Smith, Jane");
+        assert_eq!(label.others, 3);
+        let label = recipient_label("", "other@example.org").unwrap();
+        assert_eq!(label.first, "other@example.org");
+        assert_eq!(label.others, 0);
+        assert!(recipient_label("", "").is_none());
+    }
     #[test]
     fn config_and_validation() {
         let mut a:Account=serde_json::from_str(r#"{"id":"1","name":"","senderName":"Me","email":"me@example.org","imap":{"host":"imap.example.org","port":993,"login":"me","security":"tls"},"smtp":{"host":"smtp.example.org","port":587,"login":"me","security":"starttls"},"sameCredentials":true,"isDefault":true,"enabled":true}"#).unwrap();
