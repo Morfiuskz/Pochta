@@ -15,8 +15,8 @@
         "title": "Почта",
         "width": 1440,
         "height": 900,
-        "minWidth": 1080,
-        "minHeight": 700,
+        "minWidth": 1024,
+        "minHeight": 640,
         "backgroundColor": "#10121b"
       }
     ],

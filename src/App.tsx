@@ -53,6 +53,15 @@ import {
 } from "./mail-ui";
 import AccountModal from "./AccountModal";
 import ComposeModal from "./ComposeModal";
+import MessageHeader from "./MessageHeader";
+import {
+  columnLimits,
+  DEFAULT_COLUMN_WIDTHS,
+  fitColumnWidth,
+  fitColumnWidths,
+  type ColumnWidths,
+  type ResizableColumn,
+} from "./column-widths";
 import CustomDropdown from "./CustomDropdown";
 import { notifyNewMail } from "./notifications";
 import { Modal } from "./Modal";
@@ -144,28 +153,8 @@ const MESSAGE_SORT_OPTIONS: ReadonlyArray<{
   { value: "sender-asc", label: "Участник А–Я" },
   { value: "sender-desc", label: "Участник Я–А" },
 ];
-interface ColumnWidths {
-  sidebar: number;
-  messageList: number;
-}
-const DEFAULT_COLUMN_WIDTHS: ColumnWidths = { sidebar: 246, messageList: 359 };
 const COLUMN_WIDTHS_KEY = "pochta.columnWidths";
 const TOPBAR_HEIGHT_KEY = "pochta.topbarHeight";
-const RESIZERS_WIDTH = 12;
-const availableColumnWidth = () =>
-  Math.max(window.innerWidth, 1040) - RESIZERS_WIDTH;
-const clamp = (value: number, min: number, max: number) =>
-  Math.min(Math.max(value, min), max);
-const fitColumnWidths = (widths: ColumnWidths): ColumnWidths => {
-  const available = availableColumnWidth();
-  const sidebar = clamp(widths.sidebar, 190, Math.min(340, available - 680));
-  const messageList = clamp(
-    widths.messageList,
-    300,
-    Math.min(700, available - sidebar - 380),
-  );
-  return { sidebar, messageList };
-};
 const storedColumnWidths = () => {
   try {
     const stored = JSON.parse(
@@ -176,15 +165,15 @@ const storedColumnWidths = () => {
       Number.isFinite(stored.sidebar) &&
       Number.isFinite(stored.messageList)
     ) {
-      return fitColumnWidths({
+      return {
         sidebar: stored.sidebar as number,
         messageList: stored.messageList as number,
-      });
+      };
     }
   } catch {
     // Ignore damaged local UI preferences.
   }
-  return fitColumnWidths(DEFAULT_COLUMN_WIDTHS);
+  return DEFAULT_COLUMN_WIDTHS;
 };
 const senderCollator = new Intl.Collator(["ru", "en"], {
   sensitivity: "base",
@@ -229,8 +218,10 @@ export default function App() {
   const [reauthorizing, setReauthorizing] = useState("");
   const [filter, setFilter] = useState("all");
   const [messageSort, setMessageSort] = useState<MessageSort>("newest");
-  const [columnWidths, setColumnWidths] =
+  const [preferredWidths, setPreferredWidths] =
     useState<ColumnWidths>(storedColumnWidths);
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  const columnWidths = fitColumnWidths(preferredWidths, windowWidth);
   const [topbarHeight, setTopbarHeight] = useState(() => {
     try {
       return fitTopbarHeight(
@@ -241,7 +232,7 @@ export default function App() {
     }
   });
   const [activeResizer, setActiveResizer] = useState<
-    "sidebar" | "message-list" | "topbar" | null
+    ResizableColumn | "topbar" | null
   >(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -314,12 +305,13 @@ export default function App() {
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   useEffect(() => {
+    if (activeResizer === "sidebar" || activeResizer === "messageList") return;
     try {
-      localStorage.setItem(COLUMN_WIDTHS_KEY, JSON.stringify(columnWidths));
+      localStorage.setItem(COLUMN_WIDTHS_KEY, JSON.stringify(preferredWidths));
     } catch {
       // Resizing still works when local preferences are unavailable.
     }
-  }, [columnWidths]);
+  }, [preferredWidths, activeResizer]);
   useEffect(() => {
     try {
       localStorage.setItem(TOPBAR_HEIGHT_KEY, JSON.stringify(topbarHeight));
@@ -328,8 +320,7 @@ export default function App() {
     }
   }, [topbarHeight]);
   useEffect(() => {
-    const fitToWindow = () =>
-      setColumnWidths((current) => fitColumnWidths(current));
+    const fitToWindow = () => setWindowWidth(window.innerWidth);
     window.addEventListener("resize", fitToWindow);
     return () => window.removeEventListener("resize", fitToWindow);
   }, []);
@@ -347,51 +338,58 @@ export default function App() {
     [],
   );
   const startResize = (
-    target: "sidebar" | "message-list" | "topbar",
+    target: ResizableColumn | "topbar",
     event: React.PointerEvent<HTMLDivElement>,
   ) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || activeResizer !== null) return;
     event.preventDefault();
+    const { pointerId, currentTarget } = event;
+    currentTarget.setPointerCapture(pointerId);
     const vertical = target === "topbar";
     const start = vertical ? event.clientY : event.clientX;
-    const startWidths = columnWidths;
     const resizeClass = vertical ? "resizing-topbar" : "resizing-columns";
     setActiveResizer(target);
     document.body.classList.add(resizeClass);
-    const move = (moveEvent: PointerEvent) => {
+    let frame = 0;
+    let latest: PointerEvent | undefined;
+    const apply = () => {
+      frame = 0;
+      if (!latest) return;
       if (vertical) {
-        setTopbarHeight(
-          fitTopbarHeight(topbarHeight + moveEvent.clientY - start),
-        );
+        setTopbarHeight(fitTopbarHeight(topbarHeight + latest.clientY - start));
         return;
       }
-      const delta = moveEvent.clientX - start;
-      const available = availableColumnWidth();
-      setColumnWidths(
-        target === "sidebar"
-          ? {
-              ...startWidths,
-              sidebar: clamp(
-                startWidths.sidebar + delta,
-                190,
-                Math.min(340, available - startWidths.messageList - 380),
-              ),
-            }
-          : {
-              ...startWidths,
-              messageList: clamp(
-                startWidths.messageList + delta,
-                300,
-                Math.min(700, available - startWidths.sidebar - 380),
-              ),
-            },
-      );
+      const delta = latest.clientX - start;
+      setPreferredWidths((current) => ({
+        ...current,
+        [target]: fitColumnWidth(
+          target,
+          columnWidths[target] + delta,
+          columnWidths,
+          window.innerWidth,
+        ),
+      }));
     };
-    const stop = () => {
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      latest = moveEvent;
+      if (!frame) frame = requestAnimationFrame(apply);
+    };
+    const stop = (endEvent: Event) => {
+      if ("pointerId" in endEvent && endEvent.pointerId !== pointerId) return;
+      if (frame) cancelAnimationFrame(frame);
+      if (endEvent instanceof PointerEvent && endEvent.type === "pointerup") {
+        const position = vertical ? endEvent.clientY : endEvent.clientX;
+        if (latest || position !== start) latest = endEvent;
+      }
+      if (latest) apply();
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
       window.removeEventListener("blur", stop);
+      currentTarget.removeEventListener("lostpointercapture", stop);
+      if (currentTarget.hasPointerCapture(pointerId))
+        currentTarget.releasePointerCapture(pointerId);
       document.body.classList.remove(resizeClass);
       setActiveResizer(null);
     };
@@ -399,7 +397,41 @@ export default function App() {
     window.addEventListener("pointerup", stop);
     window.addEventListener("pointercancel", stop);
     window.addEventListener("blur", stop);
+    currentTarget.addEventListener("lostpointercapture", stop);
   };
+  function columnResizer(column: ResizableColumn, label: string) {
+    const { min, max } = columnLimits(column, columnWidths, windowWidth);
+    const reset = () =>
+      setPreferredWidths((current) => ({
+        ...current,
+        [column]: DEFAULT_COLUMN_WIDTHS[column],
+      }));
+    return (
+      <div
+        className={`column-resizer ${activeResizer === column ? "active" : ""}`}
+        role="separator"
+        aria-label={label}
+        aria-orientation="vertical"
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={columnWidths[column]}
+        tabIndex={0}
+        title="Перетащите для изменения ширины · Двойной щелчок — сброс"
+        onPointerDown={(event) => startResize(column, event)}
+        onDoubleClick={reset}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const value =
+            columnWidths[column] + (event.key === "ArrowRight" ? 8 : -8);
+          setPreferredWidths((current) => ({
+            ...current,
+            [column]: fitColumnWidth(column, value, columnWidths, windowWidth),
+          }));
+        }}
+      />
+    );
+  }
   const loadAccounts = useCallback(async () => {
     const a = await api<Account[]>("list_accounts");
     setAccounts(a);
@@ -1166,24 +1198,7 @@ export default function App() {
           </small>
         </div>
       </aside>
-      <div
-        className={`column-resizer ${activeResizer === "sidebar" ? "active" : ""}`}
-        role="separator"
-        aria-label="Изменить ширину боковой панели"
-        aria-orientation="vertical"
-        title="Перетащите для изменения ширины · Двойной щелчок — сброс"
-        onPointerDown={(event) => startResize("sidebar", event)}
-        onDoubleClick={() =>
-          setColumnWidths((current) => ({
-            ...current,
-            sidebar: clamp(
-              DEFAULT_COLUMN_WIDTHS.sidebar,
-              190,
-              Math.min(340, availableColumnWidth() - current.messageList - 380),
-            ),
-          }))
-        }
-      />
+      {columnResizer("sidebar", "Изменить ширину боковой панели")}
       <main>
         <header className="topbar" style={{ height: topbarHeight }}>
           <div className="search-box">
@@ -1369,24 +1384,10 @@ export default function App() {
                 )}
             </div>
           </section>
-          <div
-            className={`column-resizer ${activeResizer === "message-list" ? "active" : ""}`}
-            role="separator"
-            aria-label="Изменить ширину списка писем"
-            aria-orientation="vertical"
-            title="Перетащите для изменения ширины · Двойной щелчок — сброс"
-            onPointerDown={(event) => startResize("message-list", event)}
-            onDoubleClick={() =>
-              setColumnWidths((current) => ({
-                ...current,
-                messageList: clamp(
-                  DEFAULT_COLUMN_WIDTHS.messageList,
-                  300,
-                  Math.min(700, availableColumnWidth() - current.sidebar - 380),
-                ),
-              }))
-            }
-          />
+          {columnResizer(
+            "messageList",
+            "Изменить ширину списка и области чтения",
+          )}
           <section className="viewer">
             {selected ? (
               <>
@@ -1466,35 +1467,17 @@ export default function App() {
                   </button>
                 </div>
                 <article className="message-content">
-                  <div className="message-account">
-                    <span className="tiny-dot" />
-                    {accounts.find((a) => a.id === selected.accountId)?.email}
-                    <span className="message-kind">
-                      {navigation.find((n) => n[0] === selected.kind)?.[1]}
-                    </span>
-                  </div>
-                  <h2>{selected.subject || "Без темы"}</h2>
-                  <div className="sender-block">
-                    <div className="sender-avatar">
-                      {initials(selected.sender || selected.senderEmail)}
-                    </div>
-                    <div className="sender-details">
-                      <strong>{selected.sender}</strong>
-                      <span>{selected.senderEmail}</span>
-                      <small>
-                        Кому: {selected.to}
-                        {selected.cc && ` · Копия: ${selected.cc}`}
-                      </small>
-                    </div>
-                    <time>
-                      {new Date(selected.date * 1000).toLocaleString("ru-RU", {
-                        day: "numeric",
-                        month: "long",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </time>
-                  </div>
+                  <MessageHeader
+                    key={selected.id}
+                    message={selected}
+                    account={
+                      accounts.find((a) => a.id === selected.accountId)?.email
+                    }
+                    folder={
+                      navigation.find((n) => n[0] === selected.kind)?.[1] ||
+                      selected.folder
+                    }
+                  />
                   {selected.attachments.length > 0 && (
                     <div className="attachments">
                       <h4>
