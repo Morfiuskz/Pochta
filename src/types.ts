@@ -70,6 +70,9 @@ export interface RecipientLabel {
   first: string;
   others: number;
 }
+export interface MessageDetail extends Message {
+  recipient: (RecipientLabel & { email: string }) | null;
+}
 export interface Compose {
   id: string;
   accountId: string;

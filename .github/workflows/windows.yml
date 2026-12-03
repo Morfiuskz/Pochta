@@ -119,9 +119,13 @@ jobs:
           $macosName = "Pochta_${version}_universal.dmg"
           Move-Item $windows[0].FullName "release-assets/$windowsName"
           Move-Item $macos[0].FullName "release-assets/$macosName"
-          @($windowsName, $macosName) | ForEach-Object {
-            $hash = (Get-FileHash "release-assets/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $_"
+          # Keep versioned names for installed NEW checks and stable aliases for the README.
+          Copy-Item "release-assets/$windowsName" "release-assets/Pochta_Windows_x64-setup.exe"
+          Copy-Item "release-assets/$macosName" "release-assets/Pochta_macOS_universal.dmg"
+          $assetPaths = @($windowsName, $macosName, "Pochta_Windows_x64-setup.exe", "Pochta_macOS_universal.dmg") | ForEach-Object { "release-assets/$_" }
+          $assetPaths | ForEach-Object {
+            $hash = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path $_ -Leaf)"
           } | Set-Content release-assets/SHA256SUMS.txt -Encoding ascii
-          gh release create $env:GITHUB_REF_NAME "release-assets/$windowsName" "release-assets/$macosName" release-assets/SHA256SUMS.txt --verify-tag --title "Почта v$version" --notes-file "docs/releases/v$version.md"
+          gh release create $env:GITHUB_REF_NAME @assetPaths release-assets/SHA256SUMS.txt --verify-tag --latest --title "Почта v$version" --notes-file "docs/releases/v$version.md"
           if ($LASTEXITCODE -ne 0) { throw "GitHub Release publication failed" }

@@ -135,7 +135,24 @@ pub struct Compose {
 #[derive(Serialize)]
 pub struct RecipientLabel {
     pub first: String,
+    pub email: String,
     pub others: usize,
+}
+
+#[derive(Serialize)]
+pub struct MessageDetail {
+    #[serde(flatten)]
+    pub message: Message,
+    pub recipient: Option<RecipientLabel>,
+}
+
+impl From<Message> for MessageDetail {
+    fn from(message: Message) -> Self {
+        let recipient = matches!(message.kind.as_str(), "sent" | "drafts")
+            .then(|| recipient_label(&message.to, &message.cc))
+            .flatten();
+        Self { message, recipient }
+    }
 }
 
 fn recipient_label(to: &str, cc: &str) -> Option<RecipientLabel> {
@@ -154,7 +171,8 @@ fn recipient_label(to: &str, cc: &str) -> Option<RecipientLabel> {
         first: first
             .display_name
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or(first.addr),
+            .unwrap_or_else(|| first.addr.clone()),
+        email: first.addr,
         others: recipients.count(),
     })
 }
@@ -215,6 +233,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(label.first, "Smith, Jane");
+        assert_eq!(label.email, "jane@example.org");
         assert_eq!(label.others, 3);
         let label = recipient_label("", "other@example.org").unwrap();
         assert_eq!(label.first, "other@example.org");

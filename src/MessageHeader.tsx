@@ -1,13 +1,13 @@
 import { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import type { Message } from "./types";
+import type { MessageDetail } from "./types";
 
 export default function MessageHeader({
   message,
   account,
   folder,
 }: {
-  message: Message;
+  message: MessageDetail;
   account?: string;
   folder?: string;
 }) {
@@ -21,6 +21,16 @@ export default function MessageHeader({
       ? `${name} <${email}>`
       : sender;
   const recipient = message.to.trim() || "Получатель не указан";
+  const outgoing = message.kind === "sent" || message.kind === "drafts";
+  const compactEmail = outgoing ? message.recipient?.email.trim() || "" : email;
+  const compactName =
+    (outgoing ? message.recipient?.first.trim() : name) || compactEmail;
+  const participant =
+    compactName || (outgoing ? "Получатель не указан" : sender);
+  const emailLine =
+    compactEmail && compactName.toLowerCase() !== compactEmail.toLowerCase()
+      ? `${outgoing ? "Кому" : "От кого"}: ${compactEmail}`
+      : "";
   const date = new Date(message.date * 1000);
   const fields = [
     ["От", fullSender],
@@ -39,8 +49,8 @@ export default function MessageHeader({
       <div className="message-heading-meta">
         {!expanded && (
           <div className="message-people">
-            <strong title={sender}>{sender}</strong>
-            <small title={recipient}>Кому: {recipient}</small>
+            <strong title={participant}>{participant}</strong>
+            {emailLine && <small title={emailLine}>{emailLine}</small>}
           </div>
         )}
         <time dateTime={date.toISOString()}>

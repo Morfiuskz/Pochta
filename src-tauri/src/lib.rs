@@ -116,8 +116,8 @@ fn list_messages(state: tauri::State<State>, query: Query) -> Result<Vec<Summary
     db::list(&db::open(&state.path)?, query)
 }
 #[tauri::command]
-fn get_message(state: tauri::State<State>, id: String) -> Result<Message> {
-    db::message(&db::open(&state.path)?, &id)
+fn get_message(state: tauri::State<State>, id: String) -> Result<MessageDetail> {
+    db::message(&db::open(&state.path)?, &id).map(MessageDetail::from)
 }
 #[tauri::command]
 async fn save_account(state: tauri::State<'_, State>, input: AccountInput) -> Result<Account> {

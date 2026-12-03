@@ -36,7 +36,7 @@ import type {
   Account,
   Compose,
   DraftSummary,
-  Message,
+  MessageDetail,
   Summary,
   Mailbox,
 } from "./types";
@@ -236,7 +236,7 @@ export default function App() {
   >(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<Message | null>(null);
+  const [selected, setSelected] = useState<MessageDetail | null>(null);
   const [selectedId, setSelectedId] = useState("");
   const [accountModal, setAccountModal] = useState<Account | "new" | null>(
     null,
@@ -564,7 +564,7 @@ export default function App() {
       ) {
         const token = viewerRequest.current;
         try {
-          const refreshed = await api<Message>("get_message", {
+          const refreshed = await api<MessageDetail>("get_message", {
             id: current.id,
           });
           if (token === viewerRequest.current) setSelected(refreshed);
@@ -748,7 +748,7 @@ export default function App() {
     setLoading(true);
     setSelected(null);
     try {
-      const full = await api<Message>("get_message", { id: m.id });
+      const full = await api<MessageDetail>("get_message", { id: m.id });
       if (token !== viewerRequest.current) return;
       setSelected(full);
       if (!full.read) {
@@ -818,7 +818,7 @@ export default function App() {
         notify("Письмо перемещено в корзину", "success");
         void sync(accounts.filter((a) => a.id === selected.accountId));
       } else {
-        const updated = await api<Message>("get_message", { id: selected.id });
+        const updated = await api<MessageDetail>("get_message", { id: selected.id });
         if (token === viewerRequest.current) setSelected(updated);
       }
       await loadRef.current();
