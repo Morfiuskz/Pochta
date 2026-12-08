@@ -83,6 +83,7 @@ struct PreparedFolder {
     new_uids: Vec<u32>,
     retained_uids: Vec<u32>,
     remove_ids: Vec<String>,
+    total: usize,
 }
 fn imap_error(e: imap::Error) -> String {
     match e {
@@ -103,6 +104,7 @@ pub enum Job<'a> {
     Test,
     Sync(&'a Path, &'a dyn Fn(SyncProgress), Option<&'a str>),
     Action(&'a Path, &'a str, &'a str),
+    MarkRead(&'a Path, Option<&'a str>, bool),
     Append(&'a [u8]),
 }
 pub fn run(a: &Account, password: &str, job: Job) -> Result<String> {
@@ -308,6 +310,115 @@ fn folders<T: Read + Write>(
         })
         .collect())
 }
+fn mailbox_matches(left: &str, right: &str) -> bool {
+    left == right || (left.eq_ignore_ascii_case("INBOX") && right.eq_ignore_ascii_case("INBOX"))
+}
+
+fn refresh_folder_count<T: Read + Write>(
+    s: &mut imap::Session<T>,
+    c: &rusqlite::Connection,
+    account: &str,
+    name: &str,
+) -> Result<()> {
+    use imap::types::{StatusAttribute, UnsolicitedResponse};
+    // imap 2.4 delivers STATUS data through the unsolicited response channel.
+    for _ in s.unsolicited_responses.try_iter() {}
+    s.status(name, "(UNSEEN MESSAGES)").map_err(imap_error)?;
+    let attributes = s
+        .unsolicited_responses
+        .try_iter()
+        .filter_map(|response| match response {
+            UnsolicitedResponse::Status {
+                mailbox,
+                attributes,
+            } if mailbox_matches(&mailbox, name) => Some(attributes),
+            _ => None,
+        })
+        .last()
+        .ok_or("IMAP: сервер не вернул STATUS папки")?;
+    let mut unread = None;
+    let mut total = None;
+    for attribute in attributes {
+        match attribute {
+            StatusAttribute::Unseen(count) => unread = Some(count as usize),
+            StatusAttribute::Messages(count) => total = Some(count as usize),
+            _ => {}
+        }
+    }
+    db::save_folder_count(
+        c,
+        account,
+        name,
+        unread.ok_or("IMAP: сервер не сообщил число непрочитанных")?,
+        total.ok_or("IMAP: сервер не сообщил число писем")?,
+    )
+}
+
+fn refresh_gmail_inbox<T: Read + Write>(
+    s: &mut imap::Session<T>,
+    c: &rusqlite::Connection,
+    account: &Account,
+    selected: &str,
+) {
+    if !account.imap.host.eq_ignore_ascii_case("imap.gmail.com")
+        || mailbox_matches(selected, "INBOX")
+    {
+        return;
+    }
+    if let Ok(Some(inbox)) = db::mailboxes(c, &account.id).map(|folders| {
+        folders
+            .into_iter()
+            .find(|f| mailbox_matches(&f.name, "INBOX"))
+    }) {
+        let _ = refresh_folder_count(s, c, &account.id, &inbox.name);
+    }
+}
+
+fn mark_mailbox_read<T: Read + Write>(
+    s: &mut imap::Session<T>,
+    c: &mut rusqlite::Connection,
+    account: &str,
+    name: &str,
+) -> Result<()> {
+    let mailbox = s.select(name).map_err(imap_error)?;
+    let validity = mailbox
+        .uid_validity
+        .ok_or("IMAP: сервер не сообщил UIDVALIDITY")?;
+    let mut initial = s.uid_search("UNSEEN UNDELETED").map_err(imap_error)?;
+    let mut uids: Vec<_> = initial.iter().copied().collect();
+    uids.sort_unstable();
+    let mut write_result = Ok(());
+    for chunk in uids.chunks(500) {
+        if let Err(error) = s.uid_store(uid_set(chunk), "+FLAGS.SILENT (\\Seen)") {
+            write_result = Err(imap_error(error));
+            break;
+        }
+        for uid in chunk {
+            initial.remove(uid);
+        }
+    }
+    // Re-read flags even after a partial failure so successful batches stay reflected locally.
+    let remaining = if uids.is_empty() {
+        initial
+    } else {
+        match s.uid_search("UNSEEN UNDELETED") {
+            Ok(remaining) => remaining,
+            Err(error) => {
+                let tx = c.transaction().map_err(db::err)?;
+                db::reconcile_read(&tx, account, name, validity, &initial)?;
+                db::forget_folder_count(&tx, account, name)?;
+                tx.commit().map_err(db::err)?;
+                return write_result.and(Err(imap_error(error)));
+            }
+        }
+    };
+    let tx = c.transaction().map_err(db::err)?;
+    db::reconcile_read(&tx, account, name, validity, &remaining)?;
+    db::save_folder_count(&tx, account, name, remaining.len(), mailbox.exists as usize)?;
+    tx.commit().map_err(db::err)?;
+    write_result
+}
+
 fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> Result<String> {
     match job {
         Job::Test => {
@@ -321,13 +432,8 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
             let mut sync_folders = folders(s, &a.imap.host)?;
             sync_folders.sort_by_key(|folder| folder.kind != "inbox");
             db::reconcile_folders(&mut c, &a.id, &sync_folders)?;
-            let matches_mailbox = |requested: &str, name: &str| {
-                requested == name
-                    || (requested.eq_ignore_ascii_case("INBOX")
-                        && name.eq_ignore_ascii_case("INBOX"))
-            };
             if let Some(name) = mailbox {
-                if !sync_folders.iter().any(|f| matches_mailbox(name, &f.name)) {
+                if !sync_folders.iter().any(|f| mailbox_matches(name, &f.name)) {
                     return Err("Папка больше недоступна на сервере. Обновите список папок".into());
                 }
             }
@@ -335,7 +441,7 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                 name: folder, kind, ..
             } in sync_folders
             {
-                if mailbox.is_some_and(|name| !matches_mailbox(name, &folder)) {
+                if mailbox.is_some_and(|name| !mailbox_matches(name, &folder)) {
                     continue;
                 }
                 let mb = s.select(&folder).map_err(imap_error)?;
@@ -385,6 +491,7 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                     new_uids,
                     retained_uids: plan.retained_uids,
                     remove_ids: plan.remove_ids,
+                    total: server_uids.len(),
                 });
             }
             let mut loaded = 0;
@@ -405,7 +512,7 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                     db::remove_message(&tx, id)?;
                 }
                 tx.execute(
-                    "INSERT OR REPLACE INTO folders VALUES(?1,?2,?3,?4)",
+                    "INSERT INTO folders VALUES(?1,?2,?3,?4) ON CONFLICT(account_id,name) DO UPDATE SET kind=excluded.kind, validity=excluded.validity",
                     rusqlite::params![a.id, plan.folder, plan.kind, plan.validity],
                 )
                 .map_err(db::err)?;
@@ -450,7 +557,9 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                     });
                 }
 
+                let unread = s.uid_search("UNSEEN UNDELETED").map_err(imap_error)?.len();
                 let tx = c.transaction().map_err(db::err)?;
+                db::save_folder_count(&tx, &a.id, &plan.folder, unread, plan.total)?;
                 for chunk in plan.retained_uids.chunks(SYNC_BATCH_SIZE) {
                     let flags = s
                         .uid_fetch(uid_set(chunk), "(UID FLAGS)")
@@ -475,7 +584,48 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                 }
                 tx.commit().map_err(db::err)?;
             }
+            if let Some(current) = mailbox {
+                // shortcut: rotate two older folder counters per targeted sync, use push notifications if tighter freshness is needed.
+                for name in db::stale_folder_counts(&c, &a.id, current)? {
+                    if mailbox_matches(current, &name) {
+                        continue;
+                    }
+                    let _ = refresh_folder_count(s, &c, &a.id, &name);
+                }
+            }
             Ok(format!("Загружено новых писем: {loaded}"))
+        }
+        Job::MarkRead(path, requested, inbox_only) => {
+            let mut c = db::open(path)?;
+            let mut mailboxes = folders(s, &a.imap.host)?;
+            db::reconcile_folders(&mut c, &a.id, &mailboxes)?;
+            mailboxes.sort_by_key(|folder| folder.name != "INBOX");
+            let mut visited = Vec::<String>::new();
+            let mut errors = Vec::new();
+            for folder in mailboxes {
+                if requested.is_some_and(|name| !mailbox_matches(name, &folder.name))
+                    || (inbox_only && folder.kind != "inbox")
+                    || visited
+                        .iter()
+                        .any(|name| mailbox_matches(name, &folder.name))
+                {
+                    continue;
+                }
+                visited.push(folder.name.clone());
+                if let Err(error) = mark_mailbox_read(s, &mut c, &a.id, &folder.name) {
+                    errors.push(format!("{}: {error}", folder.display_name));
+                }
+            }
+            if requested.is_some() && visited.is_empty() {
+                return Err("Папка больше недоступна на сервере".into());
+            }
+            if let Some(name) = requested {
+                refresh_gmail_inbox(s, &c, a, name);
+            }
+            if !errors.is_empty() {
+                return Err(errors.join("; "));
+            }
+            Ok("Готово".into())
         }
         Job::Action(path, id, action) => {
             let mut c = db::open(path)?;
@@ -533,6 +683,16 @@ fn execute<T: Read + Write>(s: &mut imap::Session<T>, a: &Account, job: Job) -> 
                 let tx = c.transaction().map_err(db::err)?;
                 db::save_message(&tx, &m)?;
                 tx.commit().map_err(db::err)?;
+            }
+            if matches!(action, "read" | "unread" | "delete") {
+                match s.uid_search("UNSEEN UNDELETED") {
+                    Ok(unseen) => {
+                        let total = mb.exists.saturating_sub(u32::from(action == "delete"));
+                        db::save_folder_count(&c, &a.id, &m.folder, unseen.len(), total as usize)?;
+                    }
+                    Err(_) => db::forget_folder_count(&c, &a.id, &m.folder)?,
+                }
+                refresh_gmail_inbox(s, &c, a, &m.folder);
             }
             Ok("Готово".into())
         }

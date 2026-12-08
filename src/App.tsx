@@ -82,6 +82,14 @@ import {
   type SyncProgress,
 } from "./sync-timing";
 import { mailboxSections, type MailboxNode } from "./mailbox-tree";
+import {
+  folderUnread,
+  inReadScope,
+  readingStatus,
+  type FolderCount,
+  type ReadChange,
+  type ReadScope,
+} from "./unread";
 const navigation = [
   ["inbox", "Входящие", Inbox],
   ["starred", "Помеченные", Star],
@@ -96,11 +104,15 @@ function FolderBranch({
   nodes,
   selected,
   onSelect,
+  count,
+  onMenu,
   depth = 0,
 }: {
   nodes: MailboxNode[];
   selected: string;
   onSelect: (mailbox: Mailbox) => void;
+  count: (mailbox: Mailbox) => number | undefined;
+  onMenu: (event: React.MouseEvent, mailbox: Mailbox) => void;
   depth?: number;
 }) {
   return nodes.map((node) => (
@@ -111,6 +123,7 @@ function FolderBranch({
           aria-current={selected === node.path ? "page" : undefined}
           style={{ paddingInlineStart: 12 + Math.min(depth, 5) * 10 }}
           title={node.mailbox.displayName}
+          onContextMenu={(event) => node.mailbox && onMenu(event, node.mailbox)}
           onClick={() => {
             if (node.mailbox) onSelect(node.mailbox);
           }}
@@ -123,6 +136,7 @@ function FolderBranch({
               ? `${node.label} (IMAP)`
               : node.label}
           </span>
+          <UnreadBadge count={count(node.mailbox)} />
         </button>
       ) : (
         <div
@@ -138,11 +152,26 @@ function FolderBranch({
         nodes={node.children}
         selected={selected}
         onSelect={onSelect}
+        count={count}
+        onMenu={onMenu}
         depth={depth + 1}
       />
     </div>
   ));
 }
+function UnreadBadge({ count }: { count?: number }) {
+  return count ? (
+    <small
+      className="unread-count"
+      title={String(count)}
+      aria-label={String(count)}
+    >
+      {count > 999 ? "999+" : count}
+    </small>
+  ) : null;
+}
+
+type ReadTarget = { scope: ReadScope; label: string; count?: number };
 type MessageSort = "newest" | "oldest" | "sender-asc" | "sender-desc";
 const MESSAGE_SORT_OPTIONS: ReadonlyArray<{
   value: MessageSort;
@@ -194,6 +223,26 @@ export default function App() {
   );
   const [messages, setMessages] = useState<Summary[]>([]);
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
+  const [counts, setCounts] = useState<FolderCount[]>([]);
+  const countsByAccount = useMemo(() => {
+    const index = new Map<string, Map<string, FolderCount>>();
+    for (const count of counts) {
+      const [account, name] = count;
+      if (!index.has(account)) index.set(account, new Map());
+      const entries = index.get(account)!;
+      const key = /^inbox$/i.test(name) ? "INBOX" : name;
+      if (!entries.has(key) || name === key) entries.set(key, count);
+    }
+    return index;
+  }, [counts]);
+  const [readChanges, setReadChanges] = useState<ReadChange[]>([]);
+  const pendingReads = useRef<ReadChange[]>([]);
+  const readInFlight = useRef(0);
+  const readEpoch = useRef(0);
+  const [folderMenu, setFolderMenu] = useState<
+    (ReadTarget & { x: number; y: number }) | null
+  >(null);
+  const [confirmRead, setConfirmRead] = useState<ReadTarget | null>(null);
   const [accountId, setAccountId] = useState("");
   const multipleAccounts =
     accounts.filter((account) => account.enabled).length > 1;
@@ -236,7 +285,11 @@ export default function App() {
   >(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<MessageDetail | null>(null);
+  const [selectedMessage, setSelected] = useState<MessageDetail | null>(null);
+  const selected = selectedMessage && {
+    ...selectedMessage,
+    read: readingStatus(selectedMessage, readChanges),
+  };
   const [selectedId, setSelectedId] = useState("");
   const [accountModal, setAccountModal] = useState<Account | "new" | null>(
     null,
@@ -444,27 +497,49 @@ export default function App() {
     );
     return a;
   }, []);
-  const load = useCallback(async () => {
-    const n = ++request.current;
-    const [ms, ds] = await Promise.all([
-      accountId || combined
-        ? api<Summary[]>("list_messages", {
-            query: {
-              accountId,
-              folder,
-              mailbox: queryMailbox,
-              filter,
-              search: query,
-            },
-          })
-        : Promise.resolve([]),
-      api<DraftSummary[]>("list_drafts"),
-    ]);
-    if (n === request.current) {
-      setMessages(ms);
-      setDrafts(ds);
-    }
-  }, [accountId, combined, folder, queryMailbox, filter, query]);
+  const load = useCallback(
+    async (settle?: number) => {
+      if (settle === undefined && pendingReads.current.length) return false;
+      const n = ++request.current;
+      const activeMessage = selectedRef.current?.id;
+      const [ms, ds, cs, full] = await Promise.all([
+        accountId || combined
+          ? api<Summary[]>("list_messages", {
+              query: {
+                accountId,
+                folder,
+                mailbox: queryMailbox,
+                filter,
+                search: query,
+              },
+            })
+          : Promise.resolve([]),
+        api<DraftSummary[]>("list_drafts"),
+        api<FolderCount[]>("folder_counts"),
+        settle !== undefined && activeMessage
+          ? api<MessageDetail>("get_message", { id: activeMessage }).catch(
+              () => null,
+            )
+          : null,
+      ]);
+      if (
+        n === request.current &&
+        (settle === undefined || settle === readEpoch.current)
+      ) {
+        setMessages(ms);
+        setDrafts(ds);
+        setCounts(cs);
+        if (settle !== undefined) {
+          if (full && selectedRef.current?.id === full.id) setSelected(full);
+          pendingReads.current = [];
+          setReadChanges([]);
+        }
+        return true;
+      }
+      return false;
+    },
+    [accountId, combined, folder, queryMailbox, filter, query],
+  );
   useEffect(() => {
     let current = true;
     void Promise.all(
@@ -526,7 +601,9 @@ export default function App() {
           });
           if (systemNotification) {
             const count = Number(result.match(/(\d+)$/)?.[1] || 0);
-            void notifyNewMail(accountDisplayName(account), count).catch(() => {});
+            void notifyNewMail(accountDisplayName(account), count).catch(
+              () => {},
+            );
           }
           const finished = Date.now();
           folderAttempts.current.set(cacheKey, finished);
@@ -730,7 +807,10 @@ export default function App() {
         e.preventDefault();
         searchRef.current?.focus();
       }
-      if (e.key === "Escape") setMenu("");
+      if (e.key === "Escape") {
+        setMenu("");
+        setFolderMenu(null);
+      }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -747,24 +827,87 @@ export default function App() {
     setSelectedId(m.id);
     setLoading(true);
     setSelected(null);
+    if (!readingStatus(m, pendingReads.current)) changeRead(m, true);
     try {
       const full = await api<MessageDetail>("get_message", { id: m.id });
       if (token !== viewerRequest.current) return;
       setSelected(full);
-      if (!full.read) {
-        void api("message_action", { id: m.id, action: "read" })
-          .then(() => {
-            if (token === viewerRequest.current)
-              setSelected((v) => (v ? { ...v, read: true } : v));
-            void loadRef.current().catch((e) => notify(errorText(e), "error"));
-          })
-          .catch((e) => notify(errorText(e), "error"));
-      }
     } catch (e) {
       notify(errorText(e), "error");
     } finally {
       if (token === viewerRequest.current) setLoading(false);
     }
+  }
+  async function runRead(change: ReadChange, write: () => Promise<string[]>) {
+    request.current++;
+    readEpoch.current++;
+    pendingReads.current = [...pendingReads.current, change];
+    setReadChanges(pendingReads.current);
+    readInFlight.current++;
+    try {
+      const errors = await write();
+      if (errors.length)
+        notify(
+          "Не удалось отметить часть писем: " + errors.join(" · "),
+          "error",
+        );
+    } catch (error) {
+      notify(errorText(error), "error");
+    } finally {
+      if (--readInFlight.current === 0) {
+        const epoch = readEpoch.current;
+        try {
+          // Publish fresh counts and drop the overlay together, never apply the delta to confirmed counts.
+          while (
+            epoch === readEpoch.current &&
+            !(await loadRef.current(epoch))
+          ) {
+            await new Promise<void>((resolve) =>
+              requestAnimationFrame(() => resolve()),
+            );
+          }
+        } catch (error) {
+          if (epoch === readEpoch.current) {
+            pendingReads.current = [];
+            setReadChanges([]);
+          }
+          notify(errorText(error), "error");
+        }
+      }
+    }
+  }
+  function changeRead(message: Summary | MessageDetail, read: boolean) {
+    if (
+      pendingReads.current.some((change) =>
+        "scope" in change
+          ? inReadScope(change.scope, message)
+          : change.id === message.id,
+      )
+    )
+      return;
+    void runRead({ id: message.id, message, read }, async () => {
+      await api("message_action", {
+        id: message.id,
+        action: read ? "read" : "unread",
+      });
+      return [];
+    });
+  }
+  function openFolderMenu(event: React.MouseEvent, target: ReadTarget) {
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    setMenu("");
+    setFolderMenu({
+      ...target,
+      x: Math.max(
+        8,
+        Math.min(event.clientX || rect.left, window.innerWidth - 268),
+      ),
+      y: Math.max(
+        8,
+        Math.min(event.clientY || rect.bottom, window.innerHeight - 62),
+      ),
+    });
   }
   function resetViewer() {
     viewerRequest.current++;
@@ -809,6 +952,10 @@ export default function App() {
   }
   async function action(kind: string) {
     if (!selected || acting) return;
+    if (kind === "read" || kind === "unread") {
+      changeRead(selected, kind === "read");
+      return;
+    }
     setActing(true);
     const token = viewerRequest.current;
     try {
@@ -818,7 +965,9 @@ export default function App() {
         notify("Письмо перемещено в корзину", "success");
         void sync(accounts.filter((a) => a.id === selected.accountId));
       } else {
-        const updated = await api<MessageDetail>("get_message", { id: selected.id });
+        const updated = await api<MessageDetail>("get_message", {
+          id: selected.id,
+        });
         if (token === viewerRequest.current) setSelected(updated);
       }
       await loadRef.current();
@@ -890,8 +1039,50 @@ export default function App() {
       (filter !== "attachments" || d.attachments.length > 0) &&
       filter !== "unread",
   );
+  const countFor = (id: string, name: string) =>
+    countsByAccount.get(id)?.get(/^inbox$/i.test(name) ? "INBOX" : name);
+  const unreadFor = (id: string, name: string, kind: string) =>
+    folderUnread(countFor(id, name), kind, readChanges);
+  const inboxCount = (id: string) =>
+    unreadFor(
+      id,
+      sections[id]?.standard.get("inbox")?.name || "INBOX",
+      "inbox",
+    );
+  const inboxCounts = accounts
+    .filter((account) => account.enabled)
+    .map((account) => inboxCount(account.id));
+  const combinedCount = inboxCounts.reduce<number>(
+    (total, count) => total + (count ?? 0),
+    0,
+  );
+  const combinedTarget = {
+    scope: {},
+    label: "Все входящие",
+    count: inboxCounts.every((count) => count !== undefined)
+      ? combinedCount
+      : undefined,
+  };
+  function accountUnread(account: Account) {
+    // Gmail folders can describe overlapping sets of messages.
+    if (account.imap.host.toLowerCase() === "imap.gmail.com") return undefined;
+    const folders = catalog[account.id];
+    if (!folders?.length) return undefined;
+    const unique = new Set(
+      folders.map(({ name }) => (/^inbox$/i.test(name) ? "INBOX" : name)),
+    );
+    const known = [...unique].map((name) => countFor(account.id, name)?.[2]);
+    return known.every((count) => count !== undefined)
+      ? known.reduce<number>((total, count) => total + (count ?? 0), 0)
+      : undefined;
+  }
   const sortedMessages = useMemo(() => {
-    const sorted = [...messages];
+    const sorted = messages
+      .map((message) => ({
+        ...message,
+        read: readingStatus(message, readChanges),
+      }))
+      .filter((message) => filter !== "unread" || !message.read);
     sorted.sort((a, b) => {
       if (messageSort === "newest") return b.date - a.date;
       if (messageSort === "oldest") return a.date - b.date;
@@ -904,7 +1095,7 @@ export default function App() {
       return b.date - a.date;
     });
     return sorted;
-  }, [messages, messageSort]);
+  }, [messages, messageSort, filter, readChanges]);
   const index = sortedMessages.findIndex((m) => m.id === selectedId);
   return (
     <div className="app-shell">
@@ -939,9 +1130,11 @@ export default function App() {
               className={`nav-item ${combined ? "active" : ""}`}
               aria-current={combined ? "page" : undefined}
               onClick={() => navigate("", "inbox")}
+              onContextMenu={(event) => openFolderMenu(event, combinedTarget)}
             >
               <Inbox size={15} />
               <span>Все входящие</span>
+              <UnreadBadge count={combinedTarget.count} />
             </button>
           )}
           {accounts.map((a, i) => {
@@ -994,6 +1187,7 @@ export default function App() {
                       </strong>
                       {!a.enabled && <small>Отключён</small>}
                     </span>
+                    {a.enabled && <UnreadBadge count={inboxCount(a.id)} />}
                   </button>
                   <button
                     className={`icon-button account-refresh${syncError ? " warning" : ""}`}
@@ -1072,6 +1266,19 @@ export default function App() {
                           >
                             Синхронизировать
                           </button>
+                          <button
+                            disabled={!a.enabled || !!readChanges.length}
+                            onClick={() => {
+                              setMenu("");
+                              setConfirmRead({
+                                scope: { accountId: a.id },
+                                label: accountLabel(a),
+                                count: accountUnread(a),
+                              });
+                            }}
+                          >
+                            Отметить все как прочитанные
+                          </button>
                           {a.auth?.method === "oauth" && (
                             <button
                               disabled={!a.enabled || busy || !!reauthorizing}
@@ -1132,15 +1339,38 @@ export default function App() {
                     {navigation.map(([id, label, Icon]) => {
                       const active =
                         selectedAccount && !mailbox && folder === id;
+                      const name =
+                        sections[a.id]?.standard.get(id)?.name ||
+                        (id === "inbox" ? "INBOX" : "");
+                      const unread = name
+                        ? unreadFor(a.id, name, id)
+                        : undefined;
+                      const count =
+                        id === "drafts"
+                          ? (countFor(a.id, name)?.[3] ?? 0) +
+                            drafts.filter((draft) => draft.accountId === a.id)
+                              .length
+                          : unread;
                       return (
                         <button
                           key={id}
                           className={`nav-item ${active ? "active" : ""}`}
                           aria-current={active ? "page" : undefined}
                           onClick={() => navigate(a.id, id)}
+                          onContextMenu={
+                            name
+                              ? (event) =>
+                                  openFolderMenu(event, {
+                                    scope: { accountId: a.id, mailbox: name },
+                                    label: `${accountLabel(a)} · ${label}`,
+                                    count: unread,
+                                  })
+                              : undefined
+                          }
                         >
                           <Icon size={15} />
                           <span>{label}</span>
+                          <UnreadBadge count={count} />
                         </button>
                       );
                     })}
@@ -1148,6 +1378,14 @@ export default function App() {
                       nodes={sections[a.id]?.custom || []}
                       selected={selectedAccount ? mailbox : ""}
                       onSelect={(m) => navigate(a.id, "other", m.name)}
+                      count={(m) => unreadFor(a.id, m.name, m.kind)}
+                      onMenu={(event, m) =>
+                        openFolderMenu(event, {
+                          scope: { accountId: a.id, mailbox: m.name },
+                          label: `${accountLabel(a)} · ${m.displayName}`,
+                          count: unreadFor(a.id, m.name, m.kind),
+                        })
+                      }
                     />
                   </nav>
                 )}
@@ -1219,7 +1457,9 @@ export default function App() {
                 <X size={15} />
               </button>
             ) : (
-              <kbd>{navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
+              <kbd>
+                {navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K"}
+              </kbd>
             )}
           </div>
           {syncStatus && (
@@ -1264,12 +1504,21 @@ export default function App() {
           >
             <div className="list-heading">
               <span className="eyebrow">ВАША ПОЧТА, БЕЗ ЛИШНЕГО</span>
+              {combined && (
+                <button
+                  className="text-button combined-read"
+                  disabled={!!readChanges.length}
+                  onClick={() => setConfirmRead(combinedTarget)}
+                >
+                  Отметить все как прочитанные
+                </button>
+              )}
               <h1>
                 <span className="list-title" title={title}>
                   {title}
                 </span>
                 <span>
-                  {messages.length +
+                  {sortedMessages.length +
                     (!mailbox && folder === "drafts"
                       ? visibleDrafts.length
                       : 0)}
@@ -1352,7 +1601,7 @@ export default function App() {
                   </button>
                 );
               })}
-              {!messages.length &&
+              {!sortedMessages.length &&
                 !(!mailbox && folder === "drafts" && visibleDrafts.length) && (
                   <div className="list-empty">
                     <div className="empty-mini">
@@ -1426,7 +1675,14 @@ export default function App() {
                         ? "Пометить непрочитанным"
                         : "Пометить прочитанным"
                     }
-                    disabled={acting}
+                    disabled={
+                      acting ||
+                      readChanges.some((change) =>
+                        "scope" in change
+                          ? inReadScope(change.scope, selected)
+                          : change.id === selected.id,
+                      )
+                    }
                     onClick={() =>
                       void action(selected.read ? "unread" : "read")
                     }
@@ -1447,7 +1703,7 @@ export default function App() {
                   </button>
                   <span className="spacer" />
                   <small>
-                    {index >= 0 ? index + 1 : "—"} из {messages.length}
+                    {index >= 0 ? index + 1 : "—"} из {sortedMessages.length}
                   </small>
                   <button
                     className="icon-button"
@@ -1687,6 +1943,72 @@ export default function App() {
                 onClick={() => void accountAction(remove, "delete")}
               >
                 Удалить аккаунт
+              </button>
+            </footer>
+          </div>
+        </Modal>
+      )}
+      {folderMenu &&
+        createPortal(
+          <>
+            <button
+              className="menu-backdrop"
+              aria-label="Закрыть меню"
+              onClick={() => setFolderMenu(null)}
+            />
+            <div
+              className="account-menu"
+              style={{ left: folderMenu.x, top: folderMenu.y }}
+            >
+              <button
+                autoFocus
+                disabled={!!readChanges.length}
+                onClick={() => {
+                  setConfirmRead(folderMenu);
+                  setFolderMenu(null);
+                }}
+              >
+                Отметить все как прочитанные
+              </button>
+            </div>
+          </>,
+          document.body,
+        )}
+      {confirmRead && (
+        <Modal
+          title="Отметить все как прочитанные?"
+          compact
+          onClose={() => setConfirmRead(null)}
+        >
+          <div className="small-form">
+            <p>
+              <strong>{confirmRead.label}</strong>
+            </p>
+            <p>
+              {confirmRead.count === undefined
+                ? "Отметим все непрочитанные письма на сервере."
+                : `Непрочитанных по последней синхронизации: ${confirmRead.count}`}
+            </p>
+            <footer>
+              <span className="spacer" />
+              <button className="quiet" onClick={() => setConfirmRead(null)}>
+                Отмена
+              </button>
+              <button
+                className="primary"
+                disabled={!!readChanges.length}
+                onClick={() => {
+                  const { scope } = confirmRead;
+                  setConfirmRead(null);
+                  void runRead({ scope }, () =>
+                    api<string[]>("mark_all_read", {
+                      accountId: scope.accountId ?? null,
+                      mailbox: scope.mailbox ?? null,
+                    }),
+                  );
+                }}
+              >
+                Отметить
               </button>
             </footer>
           </div>

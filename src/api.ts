@@ -11,6 +11,7 @@ export async function api<T>(
         "list_messages",
         "list_drafts",
         "list_mailboxes",
+        "folder_counts",
       ].includes(command)
     )
       return [] as T;

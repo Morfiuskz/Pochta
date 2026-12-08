@@ -54,6 +54,7 @@ export interface Summary extends Pick<
   Message,
   | "id"
   | "accountId"
+  | "folder"
   | "kind"
   | "sender"
   | "senderEmail"

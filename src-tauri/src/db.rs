@@ -10,12 +10,93 @@ pub fn open(path: &Path) -> Result<Connection> {
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY, data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS folders(account_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, validity INTEGER NOT NULL, PRIMARY KEY(account_id,name));
+ CREATE TABLE IF NOT EXISTS folder_counts(account_id TEXT NOT NULL, name TEXT NOT NULL, unread INTEGER NOT NULL, total INTEGER NOT NULL, checked_at INTEGER NOT NULL, PRIMARY KEY(account_id,name), FOREIGN KEY(account_id,name) REFERENCES folders(account_id,name) ON DELETE CASCADE);
  CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, account_id TEXT NOT NULL, folder TEXT NOT NULL, kind TEXT NOT NULL, date INTEGER NOT NULL, unread INTEGER NOT NULL, starred INTEGER NOT NULL, attachments INTEGER NOT NULL, search TEXT NOT NULL, data TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS messages_view ON messages(account_id,kind,date DESC);
  CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(id UNINDEXED, text, tokenize='unicode61');
  CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS ui(key TEXT PRIMARY KEY, data TEXT NOT NULL);").map_err(err)?;
     Ok(c)
+}
+pub fn folder_counts(c: &Connection) -> Result<Vec<(String, String, usize, usize)>> {
+    let mut q = c
+        .prepare("SELECT account_id,name,unread,total FROM folder_counts")
+        .map_err(err)?;
+    let rows = q
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .map_err(err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(err)
+}
+
+pub fn save_folder_count(
+    c: &Connection,
+    account: &str,
+    folder: &str,
+    unread: usize,
+    total: usize,
+) -> Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO folder_counts VALUES(?1,?2,?3,?4,unixepoch())",
+        params![account, folder, unread, total],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+pub fn stale_folder_counts(c: &Connection, account: &str, current: &str) -> Result<Vec<String>> {
+    let mut q = c.prepare("SELECT f.name FROM folders f LEFT JOIN folder_counts n USING(account_id,name)
+        WHERE f.account_id=?1 AND f.name!=?2 AND (n.checked_at IS NULL OR n.checked_at <= unixepoch()-300)
+        ORDER BY n.checked_at LIMIT 2").map_err(err)?;
+    let rows = q
+        .query_map(params![account, current], |row| row.get(0))
+        .map_err(err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(err)
+}
+
+pub fn forget_folder_count(c: &Connection, account: &str, folder: &str) -> Result<()> {
+    c.execute(
+        "DELETE FROM folder_counts WHERE account_id=?1 AND name=?2",
+        params![account, folder],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn save_read(c: &Connection, id: &str, read: bool) -> Result<()> {
+    c.execute(
+        "UPDATE messages SET unread=?2,data=json_set(data,'$.read',json(?3)) WHERE id=?1",
+        params![id, !read, if read { "true" } else { "false" }],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn reconcile_read(
+    c: &Connection,
+    account: &str,
+    folder: &str,
+    validity: u32,
+    unseen: &std::collections::HashSet<u32>,
+) -> Result<()> {
+    let mut q = c.prepare("SELECT id, json_extract(data,'$.uid'), unread FROM messages WHERE account_id=?1 AND folder=?2 AND json_extract(data,'$.uidValidity')=?3").map_err(err)?;
+    let rows = q
+        .query_map(params![account, folder, validity], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })
+        .map_err(err)?;
+    let cached = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+    for (id, uid, unread) in cached {
+        let still_unread = unseen.contains(&uid);
+        if unread != still_unread {
+            save_read(c, &id, !still_unread)?;
+        }
+    }
+    Ok(())
 }
 pub fn accounts(c: &Connection) -> Result<Vec<Account>> {
     let mut q = c

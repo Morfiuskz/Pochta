@@ -178,13 +178,21 @@ small {
   text-align: left;
   margin-left: 2px;
 }
-.nav-item small {
+.unread-count {
   font-size: 10px;
-  padding: 3px 7px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 4px;
   border-radius: 5px;
   background: #383360;
   color: #c1baff;
+  background: light-dark(#e9e5ff, #383360);
+  color: light-dark(#493d80, #c1baff);
 }
+.account-select > .unread-count { margin-left: auto; }
+.account-select:has(> .unread-count) { gap: 5px; }
+.combined-read { flex-basis: 100%; justify-content: flex-start; }
 .nav-item.active {
   background: #625bdd22;
   color: #b5b0ff;

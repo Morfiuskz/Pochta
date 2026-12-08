@@ -339,6 +339,58 @@ async fn message_action(
     .await
 }
 #[tauri::command]
+fn folder_counts(state: tauri::State<'_, State>) -> Result<Vec<(String, String, usize, usize)>> {
+    db::folder_counts(&db::open(&state.path)?)
+}
+
+#[tauri::command]
+async fn mark_all_read(
+    state: tauri::State<'_, State>,
+    account_id: Option<String>,
+    mailbox: Option<String>,
+) -> Result<Vec<String>> {
+    if account_id.is_none() && mailbox.is_some() {
+        return Err("Для папки нужен аккаунт".into());
+    }
+    work(state.inner().clone(), move |path| {
+        let c = db::open(path)?;
+        let accounts = match &account_id {
+            Some(id) => vec![db::account(&c, id)?],
+            None => db::accounts(&c)?
+                .into_iter()
+                .filter(|account| account.enabled)
+                .collect(),
+        };
+        Ok(mark_read_accounts(accounts, |account| {
+            let password = oauth::credential(account, "imap")?;
+            mail::run(
+                account,
+                &password,
+                mail::Job::MarkRead(path, mailbox.as_deref(), account_id.is_none()),
+            )
+        }))
+    })
+    .await
+}
+fn mark_read_accounts(
+    accounts: Vec<Account>,
+    mut mark: impl FnMut(&Account) -> Result<String>,
+) -> Vec<String> {
+    accounts
+        .into_iter()
+        .filter_map(|account| {
+            let result = if account.enabled {
+                mark(&account)
+            } else {
+                Err("Аккаунт отключён".into())
+            };
+            result
+                .err()
+                .map(|error| format!("{}: {error}", account.email))
+        })
+        .collect()
+}
+#[tauri::command]
 async fn send_message(state: tauri::State<'_, State>, draft: Compose) -> Result<String> {
     work(state.inner().clone(), move |path| {
         let c = db::open(path)?;
@@ -474,6 +526,8 @@ pub fn run() {
             test_connection,
             sync_account,
             message_action,
+            folder_counts,
+            mark_all_read,
             send_message,
             save_draft,
             list_drafts,

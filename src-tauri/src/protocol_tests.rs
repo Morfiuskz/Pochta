@@ -38,7 +38,7 @@ fn imap_sync_flags_delete_and_empty_folder() {
     let a = account(listener.local_addr().unwrap().port());
     let server = thread::spawn(move || {
         let mut commands = Vec::new();
-        for session in 0..5 {
+        for session in 0..7 {
             let (mut socket, _) = listener.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -46,6 +46,7 @@ fn imap_sync_flags_delete_and_empty_folder() {
             let mut reader = BufReader::new(socket.try_clone().unwrap());
             socket.write_all(b"* OK fixture ready\r\n").unwrap();
             let mut empty = false;
+            let mut seen = session == 4 || session == 6;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap() == 0 {
@@ -71,8 +72,15 @@ fn imap_sync_flags_delete_and_empty_folder() {
                 } else if cmd.starts_with("UID SEARCH") {
                     format!(
                         "* SEARCH{}\r\n{tag} OK search\r\n",
-                        if empty { "" } else { " 7" }
+                        if empty || (cmd.contains("UNSEEN") && seen) {
+                            ""
+                        } else {
+                            " 7"
+                        }
                     )
+                } else if cmd.starts_with("STATUS ") {
+                    assert!(cmd.contains("INBOX"));
+                    format!("* STATUS INBOX (UNSEEN 7 MESSAGES 900)\r\n{tag} OK status\r\n")
                 } else if cmd.contains("RFC822.SIZE") {
                     format!(
                         "* 1 FETCH (UID 7 FLAGS () RFC822.SIZE {})\r\n{tag} OK fetch\r\n",
@@ -87,10 +95,14 @@ fn imap_sync_flags_delete_and_empty_folder() {
                     assert!(!empty, "must not fetch an empty folder");
                     format!("* 1 FETCH (UID 7 FLAGS (\\Seen \\Flagged))\r\n{tag} OK flags\r\n")
                 } else if cmd.starts_with("UID STORE") {
+                    if cmd.contains("\\Seen") {
+                        seen = cmd.contains("+FLAGS");
+                    }
                     format!("{tag} OK stored\r\n")
                 } else if cmd == "CAPABILITY" {
                     format!("* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n{tag} OK capabilities\r\n")
                 } else if cmd.starts_with("UID MOVE") {
+                    empty = true;
                     format!("{tag} OK moved\r\n")
                 } else if cmd == "LOGOUT" {
                     socket
@@ -124,6 +136,11 @@ fn imap_sync_flags_delete_and_empty_folder() {
     let mut old_cached = db::message(&c, custom_id).unwrap();
     old_cached.kind = "sent".into(); // repair legacy name-based classification without a body fetch
     db::save_message(&c, &old_cached).unwrap();
+    c.execute(
+        "UPDATE folder_counts SET checked_at=0 WHERE name='INBOX'",
+        [],
+    )
+    .unwrap();
     mail::run(
         &a,
         "fixture-password",
@@ -133,6 +150,9 @@ fn imap_sync_flags_delete_and_empty_folder() {
     let custom = db::message(&c, custom_id).unwrap();
     assert!(custom.read && custom.starred);
     assert_eq!(custom.kind, "other");
+    assert!(db::folder_counts(&c)
+        .unwrap()
+        .contains(&(a.id.clone(), "INBOX".into(), 7, 900)));
     mail::run(
         &a,
         "fixture-password",
@@ -144,6 +164,16 @@ fn imap_sync_flags_delete_and_empty_folder() {
     let m = db::message(&c, id).unwrap();
     assert_eq!(m.text, "Hello from IMAP");
     assert!(!m.read);
+    for (action, read) in [("read", true), ("unread", false)] {
+        mail::run(&a, "fixture-password", mail::Job::Action(&path, id, action)).unwrap();
+        assert_eq!(db::message(&c, id).unwrap().read, read);
+        assert!(db::folder_counts(&c).unwrap().contains(&(
+            a.id.clone(),
+            "INBOX".into(),
+            usize::from(!read),
+            1
+        )));
+    }
     mail::run(&a, "fixture-password", mail::Job::Action(&path, id, "star")).unwrap();
     assert!(db::message(&c, id).unwrap().starred);
     mail::run(
@@ -163,6 +193,113 @@ fn imap_sync_flags_delete_and_empty_folder() {
             .count(),
         2,
         "cached bodies must not download again"
+    );
+    drop(c);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn bulk_read_continues_after_an_account_fails() {
+    let accounts = ["a@example.test", "b@example.test"].map(|email| {
+        let mut a = account(1);
+        a.email = email.into();
+        a
+    });
+    let mut checked = Vec::new();
+    let errors = super::mark_read_accounts(accounts.to_vec(), |a| {
+        checked.push(a.email.clone());
+        if a.email.starts_with('a') {
+            Err("IMAP unavailable".into())
+        } else {
+            Ok("OK".into())
+        }
+    });
+    assert_eq!(checked, ["a@example.test", "b@example.test"]);
+    assert_eq!(errors, ["a@example.test: IMAP unavailable"]);
+}
+
+#[test]
+fn imap_bulk_read_targets_server_uids_and_keeps_successful_folders() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = account(listener.local_addr().unwrap().port());
+    let server = thread::spawn(move || {
+        let mut stores = Vec::new();
+        for session in 0..3 {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            socket.write_all(b"* OK ready\r\n").unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut selected = String::new();
+            let mut seen = false;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let (tag, cmd) = line.trim_end().split_once(' ').unwrap();
+                let response = if cmd.starts_with("LOGIN ") {
+                    format!("{tag} OK logged in\r\n")
+                } else if cmd.starts_with("LIST ") {
+                    format!("* LIST () \"/\" \"Inbox\"\r\n* LIST () \"/\" \"INBOX\"\r\n* LIST (\\Sent) \"/\" \"Sent\"\r\n{tag} OK listed\r\n")
+                } else if let Some(raw) = cmd.strip_prefix("SELECT ") {
+                    selected = raw.trim_matches('"').to_string();
+                    seen = false;
+                    format!("* 2 EXISTS\r\n* OK [UIDVALIDITY 42] valid\r\n{tag} OK selected\r\n")
+                } else if cmd == "UID SEARCH UNSEEN UNDELETED" {
+                    format!(
+                        "* SEARCH{}\r\n{tag} OK search\r\n",
+                        if seen { "" } else { " 7 99" }
+                    )
+                } else if cmd.starts_with("UID STORE") {
+                    assert_eq!(cmd, "UID STORE 7,99 +FLAGS.SILENT (\\Seen)");
+                    stores.push((session, selected.clone()));
+                    if session == 1 && selected == "Sent" {
+                        format!("{tag} NO denied\r\n")
+                    } else {
+                        seen = true;
+                        format!("{tag} OK stored\r\n")
+                    }
+                } else if cmd == "LOGOUT" {
+                    socket
+                        .write_all(format!("* BYE\r\n{tag} OK bye\r\n").as_bytes())
+                        .unwrap();
+                    break;
+                } else {
+                    panic!("Unexpected IMAP command: {cmd}");
+                };
+                socket.write_all(response.as_bytes()).unwrap();
+            }
+        }
+        stores
+    });
+    let path = std::env::temp_dir().join(format!("morfius-test-{}.db", uuid::Uuid::new_v4()));
+    let c = db::open(&path).unwrap();
+    let run = |mailbox, inbox| {
+        mail::run(
+            &a,
+            "fixture-password",
+            mail::Job::MarkRead(&path, mailbox, inbox),
+        )
+    };
+    assert!(run(Some("Sent"), false).is_ok());
+    assert!(run(None, false).unwrap_err().starts_with("Sent:"));
+    assert!(db::folder_counts(&c)
+        .unwrap()
+        .contains(&(a.id.clone(), "Sent".into(), 2, 2)));
+    assert!(run(None, true).is_ok());
+    assert!(db::folder_counts(&c)
+        .unwrap()
+        .contains(&(a.id.clone(), "INBOX".into(), 0, 2)));
+    assert_eq!(
+        server.join().unwrap(),
+        [
+            (0, "Sent".into()),
+            (1, "INBOX".into()),
+            (1, "Sent".into()),
+            (2, "INBOX".into())
+        ]
     );
     drop(c);
     std::fs::remove_file(path).unwrap();
