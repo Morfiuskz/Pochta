@@ -71,7 +71,7 @@ try {
   $platforms = if ($Platform -eq 'windows') { @{ 'windows-x86_64' = $entry } } else { @{ 'darwin-x86_64' = $entry; 'darwin-aarch64' = $entry } }
   @{ version = $to; notes = 'Тестовое обновление Почты'; platforms = $platforms } |
     ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $fixture 'latest.json') -Encoding utf8
-  Copy-Item .github/scripts/serve-update.mjs -Destination $fixture
+  Copy-Item .github/scripts/serve-update.mjs, .github/scripts/create-update-certificate.mjs -Destination $fixture
 } finally {
   Remove-Item -LiteralPath $key, "$key.pub" -ErrorAction SilentlyContinue
   Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
