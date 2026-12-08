@@ -499,7 +499,7 @@ export default function App() {
   }, []);
   const load = useCallback(
     async (settle?: number) => {
-      if (settle === undefined && pendingReads.current.length) return false;
+      const refreshCounts = settle !== undefined || !pendingReads.current.length;
       const n = ++request.current;
       const activeMessage = selectedRef.current?.id;
       const [ms, ds, cs, full] = await Promise.all([
@@ -515,7 +515,7 @@ export default function App() {
             })
           : Promise.resolve([]),
         api<DraftSummary[]>("list_drafts"),
-        api<FolderCount[]>("folder_counts"),
+        refreshCounts ? api<FolderCount[]>("folder_counts") : null,
         settle !== undefined && activeMessage
           ? api<MessageDetail>("get_message", { id: activeMessage }).catch(
               () => null,
@@ -528,7 +528,7 @@ export default function App() {
       ) {
         setMessages(ms);
         setDrafts(ds);
-        setCounts(cs);
+        if (cs) setCounts(cs);
         if (settle !== undefined) {
           if (full && selectedRef.current?.id === full.id) setSelected(full);
           pendingReads.current = [];
