@@ -380,20 +380,29 @@ small {
   overflow-wrap: anywhere;
 }
 .update-badge {
-  padding: 2px 4px;
+  padding: 1px 4px;
+  gap: 3px;
+  white-space: nowrap;
   max-width: 100%;
   border: 1px solid #494266;
   border-radius: 4px;
   color: #bdb1e0;
   background: #231f35;
+  color: light-dark(#55377f, #bdb1e0);
+  background: light-dark(#efe8ff, #231f35);
+  border-color: light-dark(#c5b2e2, #494266);
   font: inherit;
   cursor: pointer;
   overflow-wrap: anywhere;
 }
 .update-badge:not(:disabled):hover {
   background: #302846;
+  background: light-dark(#e6d9fc, #302846);
   filter: none;
 }
+.update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 130px; overflow: auto; }
+.update-preference { display: flex; align-items: center; gap: 8px; }
+.update-preference input { width: auto; }
 .author-link {
   color: #626d86;
   font: inherit;

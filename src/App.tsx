@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
-import { getVersion } from "@tauri-apps/api/app";
 import {
   Archive,
   ArrowDownToLine,
   ArrowUpDown,
   ArrowUpRight,
+  CircleArrowUp,
+  Settings,
   KeyRound,
   ChevronDown,
   ChevronLeft,
@@ -65,6 +66,7 @@ import {
 import CustomDropdown from "./CustomDropdown";
 import { notifyNewMail } from "./notifications";
 import { Modal } from "./Modal";
+import { useAppUpdate } from "./app-update";
 import Toast, { type NoticeKind } from "./Toast";
 import { needsSignIn } from "./sync-status";
 import {
@@ -217,10 +219,9 @@ const initials = (s: string) =>
     .toUpperCase();
 export default function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [version, setVersion] = useState("");
-  const [update, setUpdate] = useState<{ version: string; url: string } | null>(
-    null,
-  );
+  const updates = useAppUpdate();
+  const { current: version, candidate: update, start: checkAtStartup, busy: updating } = updates;
+  const [showUpdateSettings, setShowUpdateSettings] = useState(false);
   const [messages, setMessages] = useState<Summary[]>([]);
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [counts, setCounts] = useState<FolderCount[]>([]);
@@ -568,6 +569,7 @@ export default function App() {
       background = false,
       systemNotification = false,
     ) => {
+      if (updating.current) return;
       const idle = activeSyncs.current.size === 0;
       const pending = items.filter(
         (account) => account.enabled && !activeSyncs.current.has(account.id),
@@ -653,10 +655,10 @@ export default function App() {
         }
       }
     },
-    [notify],
+    [notify, updating],
   );
   pollRun.current = () => {
-    if (activeSyncs.current.size || reauthorizing) return false;
+    if (activeSyncs.current.size || reauthorizing || updating.current) return false;
     const eligible = accounts.filter(
       (account) =>
         account.enabled &&
@@ -720,16 +722,9 @@ export default function App() {
   useEffect(() => {
     if (init.current) return;
     init.current = true;
-    if (desktop) {
-      void getVersion()
-        .then(setVersion)
-        .catch(() => {});
-      void api<typeof update>("check_update")
-        .then(setUpdate)
-        .catch(() => {});
-    }
     void (async () => {
       try {
+        await checkAtStartup();
         const [a, stored] = await Promise.all([
           loadAccounts(),
           api<string>("get_ui"),
@@ -763,7 +758,7 @@ export default function App() {
         setInitialized(true);
       }
     })();
-  }, [loadAccounts, sync, notify]);
+  }, [loadAccounts, sync, notify, checkAtStartup]);
   useEffect(() => {
     if (!initialized) return;
     const enabled = accounts.filter((a) => a.enabled);
@@ -1422,17 +1417,18 @@ export default function App() {
             {update && (
               <button
                 className="update-badge"
-                title="Доступна новая версия. Нажмите, чтобы скачать"
-                aria-label={`Скачать новую версию v${update.version}`}
-                onClick={() =>
-                  void api("open_update_release", { url: update.url }).catch(
-                    (error) => notify(errorText(error), "error"),
-                  )
-                }
+                title={`Доступна новая версия v${update.version}`}
+                aria-label={`Обновить: доступна новая версия v${update.version}`}
+                onClick={() => updates.setDialog(true)}
               >
-                NEW v{update.version}
+                <CircleArrowUp size={11} aria-hidden="true" />
+                Обновить
               </button>
             )}
+            {desktop && <button className="author-link update-settings" title="Настройки обновления"
+              aria-label="Настройки обновления" onClick={() => setShowUpdateSettings(true)}>
+              <Settings size={11} aria-hidden="true" />
+            </button>}
           </small>
         </div>
       </aside>
@@ -1863,6 +1859,53 @@ export default function App() {
         </div>
       </main>
       {notice && <Toast key={notice.id} {...notice} onClose={closeNotice} />}
+      {updates.checking && (
+        <Modal title="Проверяем обновления" compact busy onClose={() => {}}>
+          <div className="small-form"><progress aria-label="Проверяем обновления" /></div>
+        </Modal>
+      )}
+      {showUpdateSettings && (
+        <Modal title="Настройки обновления" compact onClose={() => setShowUpdateSettings(false)}>
+          <div className="small-form">
+            <label className="update-preference">
+              <input type="checkbox" checked={updates.automatic}
+                onChange={(event) => updates.changePreference(event.target.checked)} />
+              Автоматически обновлять при запуске
+            </label>
+          </div>
+        </Modal>
+      )}
+      {updates.dialog && update && (
+        <Modal title="Доступно обновление" compact busy={!!updates.progress}
+          onClose={() => updates.setDialog(false)}>
+          <div className="small-form">
+            <p>Текущая версия v{version} → Новая версия v{update.version}</p>
+            {update.notes && <p className="update-notes">{update.notes.trim().slice(0, 1200)}</p>}
+            {updates.progress && (
+              <div role="status">
+                <p>{updates.progress[1] && updates.progress[0] >= updates.progress[1]
+                  ? "Проверяем подпись и устанавливаем обновление…"
+                  : `Скачиваем обновление… ${Math.floor(updates.progress[0] / 1048576)} МБ`}</p>
+                <progress aria-label="Скачивание обновления" max={updates.progress[1] || undefined}
+                  value={updates.progress[1] ? updates.progress[0] : undefined} />
+              </div>
+            )}
+            {updates.error && <p role="alert">{updates.error}</p>}
+            {!update.installable && <p>Встроенное обновление недоступно. Скачайте официальный установщик.</p>}
+            {(compose || accountModal || reauthorizing || acting || readChanges.length > 0) &&
+              <p>Завершите текущую операцию перед перезапуском.</p>}
+            <footer>
+              {update.url && <button className="quiet" disabled={!!updates.progress}
+                onClick={() => void api("open_update_release", { url: update.url }).catch((error) => updates.setError(errorText(error)))}>
+                Скачать установщик
+              </button>}
+              {update.installable && <button className="primary"
+                disabled={!!updates.progress || !!compose || !!accountModal || !!reauthorizing || acting || !!readChanges.length}
+                onClick={() => void updates.install(update)}>Обновить и перезапустить</button>}
+            </footer>
+          </div>
+        </Modal>
+      )}
       {accountModal && (
         <AccountModal
           account={accountModal === "new" ? undefined : accountModal}

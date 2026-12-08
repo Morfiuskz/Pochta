@@ -5,6 +5,11 @@ on:
     tags: ["v*.*.*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      updater_test:
+        description: "Build isolated updater QA installers and signed packages"
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -32,18 +37,37 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
       - run: npm run tauri build -- --bundles nsis
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'workflow_dispatch' && !inputs.updater_test && !startsWith(github.ref, 'refs/tags/v')
+      - name: Build signed Windows release package
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./.github/scripts/build-update.ps1 -Platform windows
+      - name: Build isolated Windows updater fixture
+        if: github.event_name == 'workflow_dispatch' && inputs.updater_test && !startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: ./.github/scripts/build-update.ps1 -Platform windows -TestUpdate
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'workflow_dispatch' && inputs.updater_test && !startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: Pochta-Updater-QA-Windows
+          path: ${{ runner.temp }}/pochta-updater-windows/fixture/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: (github.event_name == 'workflow_dispatch' && !inputs.updater_test) || startsWith(github.ref, 'refs/tags/v')
         with:
           name: Pochta-Windows-x64
-          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
           if-no-files-found: error
           retention-days: 30
 
   macos:
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -62,13 +86,35 @@ jobs:
       - run: npm test
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: npm run tauri build -- --bundles dmg --target universal-apple-darwin
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'workflow_dispatch' && !inputs.updater_test && !startsWith(github.ref, 'refs/tags/v')
+      - name: Build signed Universal release package
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./.github/scripts/build-update.ps1 -Platform macos
+      - name: Build isolated Universal updater fixture
+        if: github.event_name == 'workflow_dispatch' && inputs.updater_test && !startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: ./.github/scripts/build-update.ps1 -Platform macos -TestUpdate
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.updater_test && !startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: Pochta-Updater-QA-macOS
+          path: ${{ runner.temp }}/pochta-updater-macos/fixture/
+          if-no-files-found: error
       - name: Verify application inside the Universal DMG
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         shell: bash
+        env:
+          UPDATER_QA: ${{ inputs.updater_test }}
         run: |
           set -euo pipefail
           images=(src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          if [[ "$UPDATER_QA" == true ]]; then
+            images=("$RUNNER_TEMP"/pochta-updater-macos/fixture/*_0.2.2_universal.dmg)
+          fi
           [[ ${#images[@]} -eq 1 && -f "${images[0]}" ]]
           mount_point="$(mktemp -d)"
           hdiutil attach "${images[0]}" -readonly -nobrowse -mountpoint "$mount_point"
@@ -85,11 +131,25 @@ jobs:
           printf '%s\n' "$signature"
           grep -Fxq 'Signature=adhoc' <<< "$signature"
           shasum -a 256 "${images[0]}"
+          if [[ "$GITHUB_REF" == refs/tags/v* || "$UPDATER_QA" == true ]]; then
+            archives=(src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz)
+            [[ ${#archives[@]} -eq 1 && -s "${archives[0]}.sig" ]]
+            extracted="$(mktemp -d)"
+            tar -xzf "${archives[0]}" -C "$extracted"
+            apps=("$extracted"/*.app)
+            [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]]
+            lipo "${apps[0]}/Contents/MacOS/$executable" -verify_arch arm64 x86_64
+            codesign --verify --deep --strict --all-architectures "${apps[0]}"
+            cmp "$binary" "${apps[0]}/Contents/MacOS/$executable"
+          fi
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        if: (github.event_name == 'workflow_dispatch' && !inputs.updater_test) || startsWith(github.ref, 'refs/tags/v')
         with:
           name: Pochta-macOS-Universal
-          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          path: |
+            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: error
           retention-days: 30
 
@@ -118,16 +178,33 @@ jobs:
           $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag/version mismatch" }
           $windows = @(Get-ChildItem release-assets/windows/*-setup.exe)
-          $macos = @(Get-ChildItem release-assets/macos/*.dmg)
-          if ($windows.Count -ne 1 -or $macos.Count -ne 1) { throw "Expected one installer per platform" }
+          $macos = @(Get-ChildItem release-assets/macos -Recurse -Filter '*.dmg')
+          $archives = @(Get-ChildItem release-assets/macos -Recurse -Filter '*.app.tar.gz')
+          if ($windows.Count -ne 1 -or $macos.Count -ne 1 -or $archives.Count -ne 1) { throw "Expected both installers and the macOS updater archive" }
           $windowsName = "Pochta_${version}_x64-setup.exe"
           $macosName = "Pochta_${version}_universal.dmg"
+          $archiveName = "Pochta_${version}_universal.app.tar.gz"
+          Move-Item -LiteralPath "$($windows[0].FullName).sig" "release-assets/$windowsName.sig"
+          Move-Item -LiteralPath "$($archives[0].FullName).sig" "release-assets/$archiveName.sig"
+          Move-Item -LiteralPath $archives[0].FullName "release-assets/$archiveName"
           Move-Item $windows[0].FullName "release-assets/$windowsName"
           Move-Item $macos[0].FullName "release-assets/$macosName"
+          function New-Entry($file) {
+            $signature = (Get-Content -Raw -LiteralPath "release-assets/$file.sig").Trim()
+            if ([Convert]::FromBase64String($signature).Length -eq 0) { throw "Missing signature for $file" }
+            @{ url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/$file"; signature = $signature }
+          }
+          $darwin = New-Entry $archiveName
+          @{
+            version = $version
+            notes = Get-Content -Raw "docs/releases/v$version.md"
+            pub_date = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = @{ 'windows-x86_64' = (New-Entry $windowsName); 'darwin-aarch64' = $darwin; 'darwin-x86_64' = $darwin }
+          } | ConvertTo-Json -Depth 6 | Set-Content release-assets/latest.json -Encoding utf8
           # Keep versioned names for installed NEW checks and stable aliases for the README.
           Copy-Item "release-assets/$windowsName" "release-assets/Pochta_Windows_x64-setup.exe"
           Copy-Item "release-assets/$macosName" "release-assets/Pochta_macOS_universal.dmg"
-          $assetPaths = @($windowsName, $macosName, "Pochta_Windows_x64-setup.exe", "Pochta_macOS_universal.dmg") | ForEach-Object { "release-assets/$_" }
+          $assetPaths = @($windowsName, "$windowsName.sig", $macosName, $archiveName, "$archiveName.sig", "latest.json", "Pochta_Windows_x64-setup.exe", "Pochta_macOS_universal.dmg") | ForEach-Object { "release-assets/$_" }
           $assetPaths | ForEach-Object {
             $hash = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $(Split-Path $_ -Leaf)"

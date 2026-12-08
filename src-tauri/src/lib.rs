@@ -8,13 +8,14 @@ mod updates;
 use model::*;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{atomic::AtomicBool, Arc, Mutex},
 };
 use tauri::Manager;
 #[derive(Clone)]
 struct State {
     path: PathBuf,
     operations: Arc<Mutex<()>>,
+    oauth_busy: Arc<AtomicBool>,
 }
 async fn work<T: Send + 'static>(
     state: State,
@@ -51,6 +52,7 @@ async fn connect_oauth(
     mut account: Account,
     provider: String,
 ) -> Result<Account> {
+    let _oauth = updates::Busy::enter(&state.oauth_busy)?;
     account.auth = AuthMethod::Oauth {
         provider: provider.clone(),
     };
@@ -498,6 +500,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::PendingUpdate::default())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -507,6 +511,7 @@ pub fn run() {
             app.manage(State {
                 path,
                 operations: Arc::new(Mutex::new(())),
+                oauth_busy: Arc::new(AtomicBool::new(false)),
             });
             Ok(())
         })
@@ -516,6 +521,7 @@ pub fn run() {
             open_author_site,
             updates::check_update,
             updates::open_update_release,
+            updates::install_update,
             connect_oauth,
             list_accounts,
             list_messages,

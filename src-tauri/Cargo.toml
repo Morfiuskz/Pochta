@@ -1,6 +1,6 @@
 [package]
 name = "morfius-mail"
-version = "0.2.0"
+version = "0.2.1"
 description = "Почта — локальный почтовый клиент IMAP и SMTP"
 authors = ["Morfius"]
 edition = "2021"
@@ -16,6 +16,7 @@ tauri-build = { version = "=2.6.3", features = [] }
 tauri = { version = "=2.11.6", features = [] }
 tauri-plugin-dialog = "=2.7.3"
 tauri-plugin-notification = "=2.3.1"
+tauri-plugin-updater = { version = "=2.9.0", default-features = false, features = ["native-tls", "zip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"

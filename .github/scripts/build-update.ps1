@@ -1,0 +1,62 @@
+param(
+  [Parameter(Mandatory)][ValidateSet('windows', 'macos')][string]$Platform,
+  [switch]$TestUpdate
+)
+$ErrorActionPreference = 'Stop'
+$config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+$out = Join-Path $env:RUNNER_TEMP "pochta-updater-$Platform"
+New-Item -ItemType Directory -Path $out | Out-Null
+$overlay = Join-Path $out 'tauri.overlay.json'
+$patch = @{ bundle = @{ createUpdaterArtifacts = $true } }
+$targets = if ($Platform -eq 'windows') { @('--bundles','nsis') } else { @('--bundles','app,dmg','--target','universal-apple-darwin') }
+$build = {
+  $patch | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $overlay -Encoding utf8
+  npm run tauri build -- @targets --config $overlay
+  if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed' }
+}
+if (-not $TestUpdate) {
+  if (-not $config.plugins.updater.pubkey -or -not $env:TAURI_SIGNING_PRIVATE_KEY) {
+    throw 'Commit the production updater public key and set the TAURI_SIGNING_PRIVATE_KEY GitHub Actions secret'
+  }
+  & $build
+  exit
+}
+
+$key = Join-Path $out 'qa.key'
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [guid]::NewGuid().ToString('N')
+npm run tauri signer generate -- --ci -w $key -p $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD *> $null
+if ($LASTEXITCODE -ne 0) { throw 'Could not create temporary updater signing key' }
+$env:TAURI_SIGNING_PRIVATE_KEY = $key
+$patch.identifier = 'com.morfius.mail.updateqa'
+$patch.productName = 'Pochta Updater QA'
+$patch.plugins = @{ updater = @{
+  pubkey = (Get-Content -LiteralPath "$key.pub" -Raw).Trim()
+  endpoints = @('https://localhost:18443/latest.json')
+}}
+$fixture = Join-Path $out 'fixture'
+New-Item -ItemType Directory -Path $fixture | Out-Null
+$from = '0.2.1'
+$to = '0.2.2'
+try {
+  foreach ($version in @($from, $to)) {
+    $patch.version = $version
+    $patch.bundle.createUpdaterArtifacts = ($version -eq $to)
+    & $build
+    $bundle = if ($Platform -eq 'windows') { 'src-tauri/target/release/bundle' } else { 'src-tauri/target/universal-apple-darwin/release/bundle' }
+    $installer = if ($Platform -eq 'windows') { "nsis/Pochta Updater QA_${version}_x64-setup.exe" } else { "dmg/Pochta Updater QA_${version}_universal.dmg" }
+    Copy-Item -LiteralPath (Join-Path $bundle $installer) -Destination $fixture
+  }
+  $source = if ($Platform -eq 'windows') { Join-Path $bundle $installer } else { Join-Path $bundle 'macos/Pochta Updater QA.app.tar.gz' }
+  $file = if ($Platform -eq 'windows') { 'update.exe' } else { 'update.app.tar.gz' }
+  Copy-Item -LiteralPath $source -Destination (Join-Path $fixture $file)
+  $signature = (Get-Content -Raw -LiteralPath "$source.sig").Trim()
+  if (-not $signature) { throw 'Missing updater signature' }
+  $entry = @{ url = "https://localhost:18443/$file"; signature = $signature }
+  $platforms = if ($Platform -eq 'windows') { @{ 'windows-x86_64' = $entry } } else { @{ 'darwin-x86_64' = $entry; 'darwin-aarch64' = $entry } }
+  @{ version = $to; notes = 'Тестовое обновление Почты'; platforms = $platforms } |
+    ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $fixture 'latest.json') -Encoding utf8
+  Copy-Item .github/scripts/serve-update.mjs -Destination $fixture
+} finally {
+  Remove-Item -LiteralPath $key, "$key.pub" -ErrorAction SilentlyContinue
+  Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+}
