@@ -98,12 +98,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.updater_test && !startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: ./.github/scripts/build-update.ps1 -Platform macos -TestUpdate
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && inputs.updater_test && !startsWith(github.ref, 'refs/tags/v')
-        with:
-          name: Pochta-Updater-QA-macOS
-          path: ${{ runner.temp }}/pochta-updater-macos/fixture/
-          if-no-files-found: error
       - name: Verify application inside the Universal DMG
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -142,6 +136,12 @@ jobs:
             codesign --verify --deep --strict --all-architectures "${apps[0]}"
             cmp "$binary" "${apps[0]}/Contents/MacOS/$executable"
           fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.updater_test && !startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: Pochta-Updater-QA-macOS
+          path: ${{ runner.temp }}/pochta-updater-macos/fixture/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: (github.event_name == 'workflow_dispatch' && !inputs.updater_test) || startsWith(github.ref, 'refs/tags/v')
         with:

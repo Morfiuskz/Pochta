@@ -5,11 +5,12 @@ import { URL } from "node:url";
 
 const [certificate, key, mode] = process.argv.slice(2);
 if (!certificate || !key) {
-  throw new Error("Usage: node serve-update.mjs localhost.pem localhost-key.pem [tamper|wrong-signature|missing-signature|unsupported|current]");
+  throw new Error("Usage: node serve-update.mjs localhost.pem localhost-key.pem [tamper|wrong-signature|missing-signature|wrong-version|unsupported|current]");
 }
 const read = (name) => readFileSync(new URL(name, import.meta.url));
 const manifest = JSON.parse(read("latest.json"));
 if (mode === "current") manifest.version = "0.2.1";
+if (mode === "wrong-version") manifest.version = "0.2.3";
 if (mode === "unsupported") manifest.platforms = {};
 for (const item of Object.values(manifest.platforms)) {
   if (mode === "wrong-signature") item.signature = "aW52YWxpZA==";

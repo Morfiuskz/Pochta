@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -275,6 +276,19 @@ async fn checked_package(
     Some(package)
 }
 
+fn matches_signed_version(signature: &str, version: &str) -> bool {
+    let Ok(decoded) = STANDARD.decode(signature) else {
+        return false;
+    };
+    std::str::from_utf8(&decoded)
+        .ok()
+        .and_then(|signature| signature.lines().nth(2))
+        .and_then(|line| line.strip_prefix("trusted comment: "))
+        .and_then(|comment| comment.rsplit('\t').next())
+        .and_then(|field| field.strip_prefix("version:"))
+        == Some(version)
+}
+
 #[tauri::command]
 pub(crate) async fn install_update(
     app: tauri::AppHandle,
@@ -308,6 +322,10 @@ pub(crate) async fn install_update(
                 .into(),
         })?;
 
+    // Tauri has verified the payload and trusted comment before returning the bytes.
+    if !matches_signed_version(&package.signature, &version) {
+        return Err("Версия в подписи пакета не совпадает с версией обновления".into());
+    }
     let state = app.state::<super::State>().inner().clone();
     let restart = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -338,6 +356,18 @@ pub(crate) fn open_update_release(url: &str) -> crate::model::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn expects_the_release_version_in_the_verified_comment() {
+        let signature = STANDARD.encode("untrusted comment: version:0.2.3\npayload\ntrusted comment: timestamp:1\tfile:update.exe\tversion:0.2.2\nsignature\n");
+        assert!(matches_signed_version(&signature, "0.2.2"));
+        assert!(!matches_signed_version(&signature, "0.2.3"));
+        assert!(!matches_signed_version("invalid", "0.2.2"));
+        assert!(!matches_signed_version(
+            &STANDARD.encode("untrusted comment: version:0.2.2\npayload\ntrusted comment: timestamp:1\nsignature\n"),
+            "0.2.2"
+        ));
+    }
 
     fn release(tag: &str, name: &str) -> serde_json::Value {
         json!({

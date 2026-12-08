@@ -388,17 +388,23 @@ small {
   border-radius: 4px;
   color: #bdb1e0;
   background: #231f35;
-  color: light-dark(#55377f, #bdb1e0);
-  background: light-dark(#efe8ff, #231f35);
-  border-color: light-dark(#c5b2e2, #494266);
   font: inherit;
   cursor: pointer;
   overflow-wrap: anywhere;
 }
 .update-badge:not(:disabled):hover {
   background: #302846;
-  background: light-dark(#e6d9fc, #302846);
   filter: none;
+}
+@media (prefers-color-scheme: light) {
+  .update-badge {
+    color: #55377f;
+    background: #efe8ff;
+    border-color: #c5b2e2;
+  }
+  .update-badge:not(:disabled):hover {
+    background: #e6d9fc;
+  }
 }
 .update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 130px; overflow: auto; }
 .update-preference { display: flex; align-items: center; gap: 8px; }
