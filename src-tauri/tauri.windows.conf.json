@@ -1,0 +1,9 @@
+{
+  "plugins": {
+    "updater": {
+      "windows": {
+        "installMode": "quiet"
+      }
+    }
+  }
+}

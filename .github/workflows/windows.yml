@@ -10,6 +10,10 @@ on:
         description: "Build isolated updater QA installers and signed packages"
         type: boolean
         default: false
+      updater_test_windows_only:
+        description: "Repeat updater QA packaging only for Windows"
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -66,6 +70,7 @@ jobs:
           retention-days: 30
 
   macos:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.updater_test && inputs.updater_test_windows_only) }}
     runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
