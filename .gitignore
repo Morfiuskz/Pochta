@@ -26,3 +26,7 @@ artifacts/
 
 *.exe
 *.dmg
+
+# Local HTTPS certificates for isolated updater QA
+localhost.pem
+localhost-key.pem
