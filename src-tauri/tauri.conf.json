@@ -26,7 +26,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFFODUxMEYxMjE2RUU1OTIKUldTUzVXNGg4UkNGSGxwYW9qSkF6MndrTllXalBaRDlJMTYzTEsyRDdPMkhsZmpFVWdmRkJSdlYK",
       "endpoints": ["https://github.com/Morfiuskz/Pochta/releases/latest/download/latest.json"]
     }
   },

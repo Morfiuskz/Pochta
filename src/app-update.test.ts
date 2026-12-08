@@ -49,3 +49,12 @@ it("respects the preference, missing signed packages and unavailable storage", (
     ),
   ).toBe(false);
 });
+
+it("keeps offering an update if a mail operation prevents automatic installation", () => {
+  const settings = preferences();
+  expect(shouldInstallAtStartup(settings, "0.2.1", candidate)).toBe(false);
+  expect(shouldInstallAtStartup(settings, "0.2.1", candidate, false)).toBe(
+    false,
+  );
+  expect(shouldInstallAtStartup(settings, "0.2.1", candidate)).toBe(true);
+});

@@ -161,7 +161,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [windows, macos]
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -174,14 +174,21 @@ jobs:
         with:
           name: Pochta-macOS-Universal
           path: release-assets/macos
+      - name: Install Minisign verifier
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y minisign
       - name: Publish verified installers and checksums
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
-          $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $version = $config.version
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag/version mismatch" }
+          $publicKey = Join-Path $env:RUNNER_TEMP 'pochta-updater.pub'
+          [IO.File]::WriteAllBytes($publicKey, [Convert]::FromBase64String($config.plugins.updater.pubkey))
           $windows = @(Get-ChildItem release-assets/windows/*-setup.exe)
           $macos = @(Get-ChildItem release-assets/macos -Recurse -Filter '*.dmg')
           $archives = @(Get-ChildItem release-assets/macos -Recurse -Filter '*.app.tar.gz')
@@ -196,7 +203,13 @@ jobs:
           Move-Item $macos[0].FullName "release-assets/$macosName"
           function New-Entry($file) {
             $signature = (Get-Content -Raw -LiteralPath "release-assets/$file.sig").Trim()
-            if ([Convert]::FromBase64String($signature).Length -eq 0) { throw "Missing signature for $file" }
+            $decoded = [Convert]::FromBase64String($signature)
+            $signatureFile = Join-Path $env:RUNNER_TEMP "$file.minisig"
+            [IO.File]::WriteAllBytes($signatureFile, $decoded)
+            minisign -V -m "release-assets/$file" -p $publicKey -x $signatureFile | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $file" }
+            $comment = ([Text.Encoding]::UTF8.GetString($decoded) -split '\r?\n')[2]
+            if (!$comment.EndsWith("`tversion:$version")) { throw "Signed version mismatch for $file" }
             @{ url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/$file"; signature = $signature }
           }
           $darwin = New-Entry $archiveName

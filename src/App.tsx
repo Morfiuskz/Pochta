@@ -7,7 +7,6 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   CircleArrowUp,
-  Settings,
   KeyRound,
   ChevronDown,
   ChevronLeft,
@@ -67,6 +66,7 @@ import CustomDropdown from "./CustomDropdown";
 import { notifyNewMail } from "./notifications";
 import { Modal } from "./Modal";
 import { useAppUpdate } from "./app-update";
+import UpdateSettings from "./UpdateSettings";
 import Toast, { type NoticeKind } from "./Toast";
 import { needsSignIn } from "./sync-status";
 import {
@@ -221,7 +221,6 @@ export default function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const updates = useAppUpdate();
   const { current: version, candidate: update, start: checkAtStartup, busy: updating } = updates;
-  const [showUpdateSettings, setShowUpdateSettings] = useState(false);
   const [messages, setMessages] = useState<Summary[]>([]);
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [counts, setCounts] = useState<FolderCount[]>([]);
@@ -354,6 +353,16 @@ export default function App() {
   const [images, setImages] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const init = useRef(false);
+  const canAutoInstall = useRef(true);
+  canAutoInstall.current = !(
+    compose ||
+    accountModal ||
+    reauthorizing ||
+    acting ||
+    confirmRead ||
+    rename ||
+    remove
+  );
   const request = useRef(0);
   const viewerRequest = useRef(0);
   const selectedRef = useRef(selected);
@@ -722,9 +731,11 @@ export default function App() {
   useEffect(() => {
     if (init.current) return;
     init.current = true;
+    void checkAtStartup(
+      () => canAutoInstall.current && !pendingReads.current.length,
+    );
     void (async () => {
       try {
-        await checkAtStartup();
         const [a, stored] = await Promise.all([
           loadAccounts(),
           api<string>("get_ui"),
@@ -1402,7 +1413,7 @@ export default function App() {
             <ShieldCheck size={17} />
             Только на вашем устройстве
           </div>
-          <small>
+          <div className="sidebar-footer-row">
             <button
               className="author-link"
               onClick={() =>
@@ -1425,11 +1436,13 @@ export default function App() {
                 Обновить
               </button>
             )}
-            {desktop && <button className="author-link update-settings" title="Настройки обновления"
-              aria-label="Настройки обновления" onClick={() => setShowUpdateSettings(true)}>
-              <Settings size={11} aria-hidden="true" />
-            </button>}
-          </small>
+            {desktop && (
+              <UpdateSettings
+                automatic={updates.automatic}
+                onChange={updates.changePreference}
+              />
+            )}
+          </div>
         </div>
       </aside>
       {columnResizer("sidebar", "Изменить ширину боковой панели")}
@@ -1859,22 +1872,6 @@ export default function App() {
         </div>
       </main>
       {notice && <Toast key={notice.id} {...notice} onClose={closeNotice} />}
-      {updates.checking && (
-        <Modal title="Проверяем обновления" compact busy onClose={() => {}}>
-          <div className="small-form"><progress aria-label="Проверяем обновления" /></div>
-        </Modal>
-      )}
-      {showUpdateSettings && (
-        <Modal title="Настройки обновления" compact onClose={() => setShowUpdateSettings(false)}>
-          <div className="small-form">
-            <label className="update-preference">
-              <input type="checkbox" checked={updates.automatic}
-                onChange={(event) => updates.changePreference(event.target.checked)} />
-              Автоматически обновлять при запуске
-            </label>
-          </div>
-        </Modal>
-      )}
       {updates.dialog && update && (
         <Modal title="Доступно обновление" compact busy={!!updates.progress}
           onClose={() => updates.setDialog(false)}>

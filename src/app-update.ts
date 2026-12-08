@@ -17,6 +17,7 @@ export function shouldInstallAtStartup(
   storage: Storage,
   current: string,
   candidate: AvailableUpdate,
+  canInstall = true,
 ) {
   const attempt = `${current}:${candidate.version}`;
   try {
@@ -24,6 +25,7 @@ export function shouldInstallAtStartup(
     storage.setItem(offered, attempt);
     if (
       !candidate.installable ||
+      !canInstall ||
       previous !== attempt ||
       storage.getItem(preference) === "off" ||
       storage.getItem(attempted) === attempt
@@ -39,7 +41,6 @@ export function shouldInstallAtStartup(
 export function useAppUpdate() {
   const [current, setCurrent] = useState("");
   const [candidate, setCandidate] = useState<AvailableUpdate | null>(null);
-  const [checking, setChecking] = useState(desktop);
   const [dialog, setDialog] = useState(false);
   const [progress, setProgress] = useState<[number, number | null] | null>(
     null,
@@ -71,23 +72,26 @@ export function useAppUpdate() {
     }
   }, []);
 
-  const start = useCallback(async () => {
-    if (!desktop) return;
-    try {
-      const version = await getVersion();
-      setCurrent(version);
-      const update = await api<AvailableUpdate | null>("check_update");
-      setCandidate(update);
-      if (update && shouldInstallAtStartup(localStorage, version, update)) {
-        setChecking(false);
-        await install(update);
+  const start = useCallback(
+    async (canInstall: () => boolean) => {
+      if (!desktop) return;
+      try {
+        const version = await getVersion();
+        setCurrent(version);
+        const update = await api<AvailableUpdate | null>("check_update");
+        setCandidate(update);
+        if (
+          update &&
+          shouldInstallAtStartup(localStorage, version, update, canInstall())
+        ) {
+          await install(update);
+        }
+      } catch {
+        // Update checks should stay silent if the server is unavailable.
       }
-    } catch {
-      // Offline startup still opens cached mail.
-    } finally {
-      setChecking(false);
-    }
-  }, [install]);
+    },
+    [install],
+  );
 
   function changePreference(on: boolean) {
     try {
@@ -100,7 +104,6 @@ export function useAppUpdate() {
   return {
     current,
     candidate,
-    checking,
     dialog,
     setDialog,
     progress,
