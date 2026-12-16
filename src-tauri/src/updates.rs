@@ -289,12 +289,42 @@ fn matches_signed_version(signature: &str, version: &str) -> bool {
         == Some(version)
 }
 
+#[cfg(any(target_os = "macos", test))]
+const MACOS_INSTALL_LOCATION: &str = "Приложение запущено из образа диска или защищённой временной папки. Переместите «Почту» в «Программы» через Finder и запустите её оттуда.";
+
+#[cfg(any(target_os = "macos", test))]
+fn is_translocated(executable: &std::path::Path) -> bool {
+    executable
+        .components()
+        .any(|part| part.as_os_str() == "AppTranslocation")
+}
+
+fn installation_error(error: tauri_plugin_updater::Error) -> String {
+    // Local diagnostics retain the real install error; no mail or credentials are logged.
+    eprintln!("Pochta updater: installation failed: {error}");
+    #[cfg(target_os = "macos")]
+    if matches!(&error, tauri_plugin_updater::Error::Io(error) if error.raw_os_error() == Some(30))
+    {
+        return MACOS_INSTALL_LOCATION.into();
+    }
+    "Не удалось установить обновление. Проверьте права на запись или скачайте установщик вручную"
+        .into()
+}
+
 #[tauri::command]
 pub(crate) async fn install_update(
     app: tauri::AppHandle,
     version: String,
     progress: Channel<(u64, Option<u64>)>,
 ) -> crate::model::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let executable = tauri::utils::platform::current_exe()
+            .map_err(|_| "Не удалось определить путь приложения")?;
+        if is_translocated(&executable) {
+            return Err(MACOS_INSTALL_LOCATION.into());
+        }
+    }
     let pending = app.state::<PendingUpdate>();
     let _busy = Busy::enter(&pending.busy)?;
     let package = pending
@@ -330,10 +360,15 @@ pub(crate) async fn install_update(
     let restart = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _oauth = Busy::enter(&state.oauth_busy)?;
-        let _mail = state.operations.lock().map_err(|_| "Перезапустите приложение")?;
-        package.install(bytes).map_err(|_| "Не удалось установить обновление. Проверьте права на запись или скачайте установщик вручную".to_string())?;
+        let _mail = state
+            .operations
+            .lock()
+            .map_err(|_| "Перезапустите приложение")?;
+        package.install(bytes).map_err(installation_error)?;
         restart.restart();
-    }).await.map_err(|_| "Установка прервана".to_string())?
+    })
+    .await
+    .map_err(|_| "Установка прервана".to_string())?
 }
 
 #[tauri::command]
@@ -356,6 +391,38 @@ pub(crate) fn open_update_release(url: &str) -> crate::model::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn detects_translocation_without_blocking_writable_install_locations() {
+        use std::path::Path;
+        assert!(MACOS_INSTALL_LOCATION.contains("Finder"));
+        assert!(is_translocated(Path::new("/private/var/folders/example/T/AppTranslocation/id/d/Почта.app/Contents/MacOS/morfius-mail")));
+        assert!(!is_translocated(Path::new(
+            "/Applications/Почта.app/Contents/MacOS/morfius-mail"
+        )));
+        assert!(!is_translocated(Path::new(
+            "/Volumes/WritableDisk/Почта.app/Contents/MacOS/morfius-mail"
+        )));
+        assert!(!is_translocated(Path::new(
+            "/Applications/AppTranslocation Helper.app/Contents/MacOS/morfius-mail"
+        )));
+    }
+
+    #[test]
+    fn install_error_preserves_readonly_hint_and_permission_fallback() {
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            installation_error(tauri_plugin_updater::Error::Io(
+                std::io::Error::from_raw_os_error(30)
+            )),
+            MACOS_INSTALL_LOCATION
+        );
+        let error = tauri_plugin_updater::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "test permission denied",
+        ));
+        assert!(installation_error(error).contains("Проверьте права на запись"));
+    }
 
     #[test]
     fn expects_the_release_version_in_the_verified_comment() {
