@@ -8,6 +8,8 @@
 [![Скачать для Windows](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D0%B4%D0%BB%D1%8F_Windows-3761BF?style=for-the-badge)](https://github.com/Morfiuskz/Pochta/releases/latest/download/Pochta_Windows_x64-setup.exe)
 [![Скачать для macOS](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D0%B4%D0%BB%D1%8F_macOS-6E56CF?style=for-the-badge)](https://github.com/Morfiuskz/Pochta/releases/latest/download/Pochta_macOS_universal.dmg)
 
+[![Интерфейс «Почты» со списком писем и областью чтения](docs/screenshots/screenprog.png)](docs/screenshots/screenprog.png)
+
 **Windows 10 и 11, x64.** Установщик не подписан. Windows SmartScreen может показать предупреждение.
 
 **macOS Universal, Intel и Apple Silicon.** Откройте DMG и перетащите «Почту» в папку «Программы». Приложение подписано ad hoc, без нотарификации Apple. Если Gatekeeper блокирует первый запуск, откройте **Системные настройки → Конфиденциальность и безопасность → Всё равно открыть** и подтвердите запуск. [Инструкция Apple](https://support.apple.com/ru-ru/102445)
