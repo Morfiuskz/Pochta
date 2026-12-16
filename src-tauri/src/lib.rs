@@ -4,6 +4,7 @@ mod mail;
 mod model;
 mod oauth;
 mod secrets;
+mod snippet;
 mod updates;
 use model::*;
 use std::{
@@ -114,8 +115,11 @@ fn list_mailboxes(state: tauri::State<State>, account_id: String) -> Result<Vec<
     db::mailboxes(&db::open(&state.path)?, &account_id)
 }
 #[tauri::command]
-fn list_messages(state: tauri::State<State>, query: Query) -> Result<Vec<Summary>> {
-    db::list(&db::open(&state.path)?, query)
+async fn list_messages(state: tauri::State<'_, State>, query: Query) -> Result<Vec<Summary>> {
+    let path = state.path.clone();
+    tauri::async_runtime::spawn_blocking(move || db::list(&db::open(&path)?, query))
+        .await
+        .map_err(|_| "Не удалось открыть список писем".to_string())?
 }
 #[tauri::command]
 fn get_message(state: tauri::State<State>, id: String) -> Result<MessageDetail> {

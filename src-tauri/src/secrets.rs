@@ -4,9 +4,11 @@ fn entry(id: &str, kind: &str) -> Result<keyring::Entry> {
         .map_err(|_| "Системное хранилище паролей недоступно".into())
 }
 pub fn get(id: &str, kind: &str) -> Result<String> {
-    entry(id, kind)?.get_password().map_err(|_| {
-        "Пароль не найден в системном хранилище. Откройте подключение и введите пароль заново."
-            .into()
+    entry(id, kind)?.get_password().map_err(|error| {
+        match error {
+            keyring::Error::NoEntry => "Пароль не найден в системном хранилище. Откройте подключение и введите пароль заново.",
+            _ => "Системное хранилище паролей недоступно",
+        }.into()
     })
 }
 pub fn set(id: &str, kind: &str, value: &str) -> Result<()> {

@@ -85,14 +85,49 @@ struct PreparedFolder {
     remove_ids: Vec<String>,
     total: usize,
 }
+pub(crate) const OFFLINE: &str = "Нет подключения к интернету";
+pub(crate) const SERVER: &str = "Почтовый сервер недоступен";
+pub(crate) const TIMEOUT_ERROR: &str = "Превышено время ожидания";
+pub(crate) const TLS_ERROR: &str = "Ошибка защищённого соединения";
+
+pub(crate) fn network_error(error: &std::io::Error) -> Option<&'static str> {
+    use std::io::ErrorKind::*;
+    match error.kind() {
+        NetworkUnreachable | NetworkDown => Some(OFFLINE),
+        TimedOut | WouldBlock => Some(TIMEOUT_ERROR),
+        ConnectionRefused | ConnectionReset | ConnectionAborted | HostUnreachable | BrokenPipe
+        | UnexpectedEof | NotConnected => Some(SERVER),
+        _ => None,
+    }
+}
+
 fn imap_error(e: imap::Error) -> String {
     match e {
-        imap::Error::Io(_) | imap::Error::ConnectionLost => {
-            "IMAP: сеть недоступна или сервер не отвечает".into()
+        imap::Error::Io(error) => network_error(&error).unwrap_or("IMAP: ошибка сети").into(),
+        imap::Error::ConnectionLost => SERVER.into(),
+        imap::Error::No(reason) if reason.to_ascii_uppercase().contains("[UNAVAILABLE]") => {
+            SERVER.into()
         }
-        imap::Error::Tls(_) => "IMAP: ошибка TLS. Проверьте сервер и сертификат".into(),
+        imap::Error::Tls(_) | imap::Error::TlsHandshake(_) => TLS_ERROR.into(),
         _ => "IMAP: сервер отклонил запрос. Проверьте подключение и доступ к папке".into(),
     }
+}
+
+fn authentication_rejected(error: &imap::Error) -> bool {
+    let imap::Error::No(reason) = error else {
+        return false;
+    };
+    let reason = reason.to_ascii_lowercase();
+    !reason.contains("[unavailable]")
+        && [
+            "[authenticationfailed]",
+            "[expired]",
+            "invalid credentials",
+            "authentication failed",
+            "invalid password",
+        ]
+        .iter()
+        .any(|marker| reason.contains(marker))
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,27 +145,46 @@ pub enum Job<'a> {
 pub fn run(a: &Account, password: &str, job: Job) -> Result<String> {
     let addrs = (a.imap.host.as_str(), a.imap.port)
         .to_socket_addrs()
-        .map_err(|_| "IMAP: не удалось найти сервер. Проверьте сеть и адрес".to_string())?;
+        .map_err(|error| network_error(&error).unwrap_or(SERVER).to_string())?;
     let mut socket = None;
+    let mut failure = SERVER;
     for addr in addrs {
-        if let Ok(s) = TcpStream::connect_timeout(&addr, TIMEOUT) {
-            socket = Some(s);
-            break;
+        match TcpStream::connect_timeout(&addr, TIMEOUT) {
+            Ok(s) => {
+                socket = Some(s);
+                break;
+            }
+            Err(error) => {
+                let cause = network_error(&error).unwrap_or(SERVER);
+                if failure != TIMEOUT_ERROR {
+                    failure = cause;
+                }
+            }
         }
     }
-    let socket = socket.ok_or("IMAP: сервер недоступен или время ожидания истекло")?;
+    let socket = socket.ok_or(failure)?;
     socket
         .set_read_timeout(Some(TIMEOUT))
         .map_err(|_| "Ошибка настройки сети")?;
     socket
         .set_write_timeout(Some(TIMEOUT))
         .map_err(|_| "Ошибка настройки сети")?;
-    let tls = native_tls::TlsConnector::new().map_err(|_| "Не удалось инициализировать TLS")?;
+    let tls = native_tls::TlsConnector::new().map_err(|_| TLS_ERROR)?;
     match a.imap.security {
         Security::Tls => {
             let stream = tls
                 .connect(&a.imap.host, socket)
-                .map_err(|_| "IMAP: ошибка TLS. Проверьте имя сервера и сертификат")?;
+                .map_err(|error| match error {
+                    native_tls::HandshakeError::WouldBlock(_) => TIMEOUT_ERROR,
+                    native_tls::HandshakeError::Failure(error) => {
+                        use std::error::Error;
+                        error
+                            .source()
+                            .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+                            .and_then(network_error)
+                            .unwrap_or(TLS_ERROR)
+                    }
+                })?;
             let mut client = imap::Client::new(stream);
             client.read_greeting().map_err(imap_error)?;
             login_run(client, a, password, job)
@@ -177,18 +231,24 @@ fn login_run<T: Read + Write>(
                 },
             )
             .map_err(|(error, _)| match (&a.auth, error) {
-                (AuthMethod::Oauth { provider }, imap::Error::No(ref reason))
-                    if !reason.to_ascii_uppercase().contains("[UNAVAILABLE]") =>
-                {
+                (AuthMethod::Oauth { provider }, error) if authentication_rejected(&error) => {
                     crate::oauth::reauth_message(provider)
                 }
                 (_, error) => imap_error(error),
             })?
     } else {
-        client.login(&a.imap.login, p).map_err(|_| "Неверный пароль или пароль приложения. Проверьте логин и разрешение IMAP; провайдер может требовать OAuth".to_string())?
+        client.login(&a.imap.login, p).map_err(|(error, _)| {
+            if authentication_rejected(&error) {
+                "Требуется повторная авторизация".into()
+            } else {
+                imap_error(error)
+            }
+        })?
     };
     let result = execute(&mut s, a, job);
-    let _ = s.logout();
+    if result.is_ok() {
+        let _ = s.logout();
+    }
     result
 }
 // Keep the wire name for SELECT/cache keys; decode modified UTF-7 only for display.
@@ -756,7 +816,7 @@ pub fn parse(
     }
     Ok(m)
 }
-fn html_text(html: &str) -> String {
+pub(crate) fn html_text(html: &str) -> String {
     let mut inside = false;
     html.chars()
         .filter_map(|c| match c {
@@ -931,6 +991,29 @@ pub fn send(a: &Account, d: &Compose) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imap_network_and_authentication_failures_are_distinct() {
+        use std::io::ErrorKind;
+        for (kind, expected) in [
+            (ErrorKind::NetworkUnreachable, OFFLINE),
+            (ErrorKind::TimedOut, TIMEOUT_ERROR),
+            (ErrorKind::ConnectionRefused, SERVER),
+        ] {
+            let error = imap::Error::Io(kind.into());
+            assert!(!authentication_rejected(&error));
+            assert_eq!(imap_error(error), expected);
+        }
+        let unavailable =
+            imap::Error::No("[UNAVAILABLE] Authentication failed: try again later".into());
+        assert!(!authentication_rejected(&unavailable));
+        assert_eq!(imap_error(unavailable), SERVER);
+        assert!(!authentication_rejected(&imap::Error::No(
+            "Try later".into()
+        )));
+        assert!(authentication_rejected(&imap::Error::No(
+            "[AUTHENTICATIONFAILED] Invalid credentials".into()
+        )));
+    }
     fn cached(id: &str, uid: u32, uid_validity: u32) -> CachedUid {
         CachedUid {
             id: id.into(),

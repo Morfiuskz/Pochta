@@ -106,14 +106,7 @@ impl From<Message> for Summary {
             sender: m.sender,
             sender_email: m.sender_email,
             subject: m.subject,
-            snippet: m
-                .text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(160)
-                .collect(),
+            snippet: crate::snippet::preview(&m.html, &m.text),
             date: m.date,
             read: m.read,
             starred: m.starred,

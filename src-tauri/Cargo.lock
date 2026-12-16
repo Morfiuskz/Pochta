@@ -2219,15 +2219,17 @@ dependencies = [
 
 [[package]]
 name = "morfius-mail"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "dom_query",
  "imap",
  "keyring",
  "lettre",
  "mailparse",
  "native-tls",
+ "regex",
  "reqwest 0.12.28",
  "roxmltree",
  "rusqlite",

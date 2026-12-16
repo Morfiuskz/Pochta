@@ -1,6 +1,6 @@
 [package]
 name = "morfius-mail"
-version = "0.2.1"
+version = "0.2.2"
 description = "Почта — локальный почтовый клиент IMAP и SMTP"
 authors = ["Morfius"]
 edition = "2021"
@@ -26,6 +26,8 @@ imap = "2.4.1"
 native-tls = "0.2"
 lettre = "0.11"
 mailparse = "0.16"
+dom_query = "0.27"
+regex = "1"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 base64 = "0.22"

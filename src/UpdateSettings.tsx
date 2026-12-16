@@ -4,9 +4,13 @@ import { Settings } from "lucide-react";
 export default function UpdateSettings({
   automatic,
   onChange,
+  holiday,
+  onHolidayChange,
 }: {
   automatic: boolean;
   onChange: (enabled: boolean) => void;
+  holiday: boolean;
+  onHolidayChange: (enabled: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -48,8 +52,8 @@ export default function UpdateSettings({
         ref={trigger}
         type="button"
         className="author-link update-settings"
-        title="Настройки обновления"
-        aria-label="Настройки обновления"
+        title="Настройки обновлений и оформления"
+        aria-label="Настройки обновлений и оформления"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
@@ -85,6 +89,16 @@ export default function UpdateSettings({
             Доступное обновление будет установлено при следующем запуске
             приложения
           </p>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={holiday}
+            className="update-switch holiday-switch"
+            onClick={() => onHolidayChange(!holiday)}
+          >
+            Новогоднее оформление
+            <span className="update-switch-track" aria-hidden="true" />
+          </button>
         </section>
       )}
     </>

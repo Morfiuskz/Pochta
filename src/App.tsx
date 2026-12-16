@@ -7,6 +7,7 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   CircleArrowUp,
+  CircleAlert,
   KeyRound,
   ChevronDown,
   ChevronLeft,
@@ -26,10 +27,13 @@ import {
   ReplyAll,
   Search,
   Send,
+  ServerOff,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Star,
   Trash2,
+  WifiOff,
   X,
 } from "lucide-react";
 import type {
@@ -67,8 +71,15 @@ import { notifyNewMail } from "./notifications";
 import { Modal } from "./Modal";
 import { useAppUpdate } from "./app-update";
 import UpdateSettings from "./UpdateSettings";
+import { useHoliday } from "./holiday";
+import "./holiday.css";
 import Toast, { type NoticeKind } from "./Toast";
-import { needsSignIn } from "./sync-status";
+import {
+  isTemporary,
+  needsSignIn,
+  syncIssue,
+  syncMessages,
+} from "./sync-status";
 import {
   DEFAULT_TOPBAR_HEIGHT,
   MAX_TOPBAR_HEIGHT,
@@ -78,6 +89,7 @@ import {
 import {
   JUST_UPDATED,
   SYNC_INTERVAL,
+  retryAt,
   startAutoSync,
   syncLabel,
   type SyncJob,
@@ -217,7 +229,18 @@ const initials = (s: string) =>
     .map((x) => x[0])
     .join("")
     .toUpperCase();
+function HolidayFlakes() {
+  return (
+    <span className="holiday-flakes" aria-hidden="true">
+      {Array.from({ length: 8 }, (_, i) => (
+        <i key={i} />
+      ))}
+    </span>
+  );
+}
+
 export default function App() {
+  const holiday = useHoliday();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const updates = useAppUpdate();
   const { current: version, candidate: update, start: checkAtStartup, busy: updating } = updates;
@@ -313,7 +336,23 @@ export default function App() {
   const [folderPending, setFolderPending] = useState(false);
   const folderAttempts = useRef(new Map<string, number>());
   const poll = useRef<ReturnType<typeof startAutoSync> | null>(null);
-  const pollRun = useRef<() => boolean>(() => false);
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  const retries = useRef(
+    new Map<string, { at: number; failures: number; mailbox?: string }>(),
+  );
+  const pollRun = useRef<(regular: boolean, reconnect: boolean) => boolean>(
+    () => false,
+  );
+  const nextRetry = useRef(() => Infinity);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine !== false);
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
   const [lastSync, setLastSync] = useState<number | null>(() => {
     try {
       const saved = Number(localStorage.getItem("pochta.lastSuccessfulSync"));
@@ -498,6 +537,10 @@ export default function App() {
   const loadAccounts = useCallback(async () => {
     const a = await api<Account[]>("list_accounts");
     setAccounts(a);
+    for (const id of retries.current.keys()) {
+      if (!a.some((account) => account.id === id && account.enabled))
+        retries.current.delete(id);
+    }
     setSyncErrors((current) =>
       Object.fromEntries(
         Object.entries(current).filter(([id]) =>
@@ -574,9 +617,10 @@ export default function App() {
   const sync = useCallback(
     async (
       items: Account[],
-      target?: string | ((account: Account) => string),
+      target?: string | ((account: Account) => string | undefined),
       background = false,
       systemNotification = false,
+      recovering = false,
     ) => {
       if (updating.current) return;
       const idle = activeSyncs.current.size === 0;
@@ -584,15 +628,34 @@ export default function App() {
         (account) => account.enabled && !activeSyncs.current.has(account.id),
       );
       if (!pending.length) return;
+      const mailboxFor = (account: Account) =>
+        typeof target === "function" ? target(account) : target;
+      if (navigator.onLine === false) {
+        for (const account of pending) {
+          if (!retries.current.has(account.id)) {
+            retries.current.set(account.id, {
+              at: Date.now(),
+              failures: 0,
+              mailbox: mailboxFor(account),
+            });
+          }
+        }
+        setOnline(false);
+        return;
+      }
       for (const account of pending) activeSyncs.current.add(account.id);
       setSyncingIds(new Set(activeSyncs.current));
       setSyncJobs((current) => ({
         ...(idle ? {} : current),
-        ...Object.fromEntries(pending.map(({ id }) => [id, {}])),
+        ...Object.fromEntries(
+          pending.map(({ id }) => [
+            id,
+            { recovering: recovering || retries.current.has(id) },
+          ]),
+        ),
       }));
       for (const account of pending) {
-        const targetMailbox =
-          typeof target === "function" ? target(account) : target;
+        const targetMailbox = mailboxFor(account);
         const cacheKey = JSON.stringify([account.id, targetMailbox || ""]);
         if (targetMailbox) folderAttempts.current.set(cacheKey, Date.now());
         try {
@@ -617,6 +680,7 @@ export default function App() {
             );
           }
           const finished = Date.now();
+          retries.current.delete(account.id);
           folderAttempts.current.set(cacheKey, finished);
           setLastSync(finished);
           setStatusNow(finished);
@@ -630,13 +694,25 @@ export default function App() {
             ),
           );
         } catch (e) {
+          const error = errorText(e);
+          if (isTemporary(syncIssue(account.auth?.method, error))) {
+            const failures =
+              (retries.current.get(account.id)?.failures ?? 0) + 1;
+            retries.current.set(account.id, {
+              at: retryAt(failures, Date.now()),
+              failures,
+              mailbox: targetMailbox,
+            });
+          } else {
+            retries.current.delete(account.id);
+          }
           setSyncJobs((current) => ({
             ...current,
             [account.id]: { ...current[account.id], outcome: "error" },
           }));
           setSyncErrors((current) => ({
             ...current,
-            [account.id]: errorText(e),
+            [account.id]: error,
           }));
         } finally {
           activeSyncs.current.delete(account.id);
@@ -666,24 +742,55 @@ export default function App() {
     },
     [notify, updating],
   );
-  pollRun.current = () => {
-    if (activeSyncs.current.size || reauthorizing || updating.current) return false;
-    const eligible = accounts.filter(
-      (account) =>
-        account.enabled &&
-        !needsSignIn(account.auth?.method, syncErrors[account.id] || ""),
+  nextRetry.current = () =>
+    Math.min(
+      Infinity,
+      ...accounts
+        .filter(
+          (a) =>
+            a.enabled &&
+            a.id !== reauthorizing &&
+            !activeSyncs.current.has(a.id),
+        )
+        .map((a) => retries.current.get(a.id)?.at ?? Infinity),
     );
+  pollRun.current = (regular, reconnect) => {
+    if (updating.current) return false;
+    const eligible = accounts.filter((account) => {
+      if (
+        !account.enabled ||
+        account.id === reauthorizing ||
+        activeSyncs.current.has(account.id)
+      )
+        return false;
+      const issue = syncIssue(
+        account.auth?.method,
+        syncErrors[account.id] || "",
+      );
+      if (issue === "auth" || issue === "tls") return false;
+      const retry = retries.current.get(account.id);
+      return reconnect || (retry ? retry.at <= Date.now() : regular);
+    });
     void sync(
       eligible,
-      (account) => sections[account.id]?.standard.get("inbox")?.name || "INBOX",
+      (account) => {
+        const retry = retries.current.get(account.id);
+        return retry
+          ? retry.mailbox
+          : sections[account.id]?.standard.get("inbox")?.name || "INBOX";
+      },
       true,
       true,
+      reconnect,
     );
     return true;
   };
   useEffect(() => {
     if (!desktop || !initialized) return;
-    const scheduler = startAutoSync(() => pollRun.current());
+    const scheduler = startAutoSync(
+      (regular, reconnect) => pollRun.current(regular, reconnect),
+      () => nextRetry.current(),
+    );
     poll.current = scheduler;
     return () => {
       scheduler.stop();
@@ -691,10 +798,10 @@ export default function App() {
     };
   }, [initialized]);
   useEffect(() => {
-    if (!syncing && !reauthorizing) poll.current?.check();
-  }, [syncing, reauthorizing]);
+    poll.current?.check();
+  }, [syncingIds, reauthorizing, syncErrors, accounts]);
   useEffect(() => {
-    if (!folderPending) return;
+    if (!folderPending || !online) return;
     const account = accounts.find((a) => a.id === accountId && a.enabled);
     if (!account || folder === "starred") {
       setFolderPending(false);
@@ -707,7 +814,10 @@ export default function App() {
     setFolderPending(false);
     if (
       !target ||
-      needsSignIn(account.auth?.method, syncErrors[accountId] || "")
+      ["auth", "tls"].includes(
+        syncIssue(account.auth?.method, syncErrors[accountId] || ""),
+      ) ||
+      (retries.current.get(accountId)?.at ?? 0) > Date.now()
     )
       return;
     const lastFull =
@@ -718,6 +828,7 @@ export default function App() {
       void sync([account], target, true);
   }, [
     folderPending,
+    online,
     accounts,
     accountId,
     folder,
@@ -1023,12 +1134,15 @@ export default function App() {
       references: "",
     });
   }
-  const syncStatus = syncLabel(
-    Object.values(syncJobs),
-    accounts.some((account) => account.enabled && !!syncErrors[account.id]),
-    lastSync,
-    statusNow,
+  const enabledAccounts = accounts.filter((a) => a.enabled);
+  const issues = enabledAccounts.flatMap((a) =>
+    syncErrors[a.id] ? [syncIssue(a.auth?.method, syncErrors[a.id])] : [],
   );
+  const syncStatus = syncLabel(Object.values(syncJobs), lastSync, statusNow, {
+    online,
+    issues,
+    accounts: enabledAccounts.length,
+  });
   const title = combined
     ? "Все входящие"
     : mailbox
@@ -1104,8 +1218,14 @@ export default function App() {
   }, [messages, messageSort, filter, readChanges]);
   const index = sortedMessages.findIndex((m) => m.id === selectedId);
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      data-holiday={
+        holiday.enabled ? (holiday.visible ? "on" : "paused") : undefined
+      }
+    >
       <aside className="sidebar" style={{ width: columnWidths.sidebar }}>
+        {holiday.enabled && <HolidayFlakes />}
         <div className="brand">
           <div className="brand-icon">
             <Mail size={23} />
@@ -1150,6 +1270,37 @@ export default function App() {
             const syncError = a.enabled ? syncErrors[a.id] : undefined;
             const signIn =
               !!syncError && needsSignIn(a.auth?.method, syncError);
+            const issue =
+              !a.enabled || busy
+                ? undefined
+                : !online
+                  ? "offline"
+                  : syncError
+                    ? syncIssue(a.auth?.method, syncError)
+                    : undefined;
+            const Icon = issue
+              ? {
+                  offline: WifiOff,
+                  server: ServerOff,
+                  timeout: CircleAlert,
+                  auth: KeyRound,
+                  tls: ShieldAlert,
+                  unknown: CircleAlert,
+                }[issue]
+              : RefreshCw;
+            const action =
+              issue === "auth"
+                ? signIn
+                  ? "Войти снова"
+                  : "Изменить подключение"
+                : issue === "offline"
+                  ? "Запланировать обновление"
+                  : "Обновить почту";
+            const hint = busy
+              ? "Синхронизация…"
+              : issue
+                ? `${syncMessages[issue]} · ${action}`
+                : action;
             const Arrow = expanded ? ChevronDown : ChevronRight;
             return (
               <div key={a.id}>
@@ -1196,30 +1347,22 @@ export default function App() {
                     {a.enabled && <UnreadBadge count={inboxCount(a.id)} />}
                   </button>
                   <button
-                    className={`icon-button account-refresh${syncError ? " warning" : ""}`}
-                    aria-label={`${signIn ? "Войти снова" : "Обновить почту"} · ${accountLabel(a)}`}
-                    title={
-                      busy
-                        ? "Синхронизация"
-                        : signIn
-                          ? "Войти снова"
-                          : "Обновить почту"
-                    }
+                    className={`icon-button account-refresh${issue ? (isTemporary(issue) ? " warning" : " error") : ""}`}
+                    aria-label={`${hint} · ${accountLabel(a)}`}
+                    title={hint}
                     disabled={
                       !a.enabled ||
                       busy ||
                       (signIn ? !!reauthorizing : reauthorizing === a.id)
                     }
                     aria-busy={busy}
-                    onClick={() =>
-                      signIn ? void loginAgain(a) : void sync([a])
-                    }
+                    onClick={() => {
+                      if (issue !== "auth") void sync([a]);
+                      else if (signIn) void loginAgain(a);
+                      else setAccountModal(a);
+                    }}
                   >
-                    {signIn && !busy ? (
-                      <KeyRound size={13} />
-                    ) : (
-                      <RefreshCw size={13} className={busy ? "spin" : ""} />
-                    )}
+                    <Icon size={13} className={busy ? "spin" : ""} />
                   </button>
                   <button
                     className="icon-button account-more"
@@ -1440,6 +1583,8 @@ export default function App() {
               <UpdateSettings
                 automatic={updates.automatic}
                 onChange={updates.changePreference}
+                holiday={holiday.enabled}
+                onHolidayChange={holiday.change}
               />
             )}
           </div>
@@ -1448,6 +1593,7 @@ export default function App() {
       {columnResizer("sidebar", "Изменить ширину боковой панели")}
       <main>
         <header className="topbar" style={{ height: topbarHeight }}>
+          {holiday.enabled && <HolidayFlakes />}
           <div className="search-box">
             <Search size={19} />
             <input
@@ -1476,7 +1622,18 @@ export default function App() {
               className={`topbar-status${syncing ? " active" : ""}`}
               role="status"
             >
-              {syncStatus}
+              {syncing &&
+                syncStatus !== syncMessages.offline &&
+                (holiday.enabled ? (
+                  <span className="holiday-tree" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                ) : (
+                  <RefreshCw size={12} className="spin" aria-hidden="true" />
+                ))}
+              <span>{syncStatus}</span>
             </div>
           )}
           <div

@@ -3,14 +3,71 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   JUST_UPDATED,
   SYNC_INTERVAL,
+  retryAt,
   startAutoSync,
   syncLabel,
 } from "./sync-timing";
+import { syncIssue, syncMessages } from "./sync-status";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it("uses the reported cause and shows recovery until progress arrives", () => {
+  for (const issue of [
+    "offline",
+    "server",
+    "timeout",
+    "auth",
+    "tls",
+    "unknown",
+  ] as const) {
+    const cause =
+      issue === "unknown" ? "Неизвестный ответ IMAP" : syncMessages[issue];
+    expect(syncIssue("oauth", cause)).toBe(issue);
+    expect(
+      syncLabel([], null, 0, { online: true, issues: [issue], accounts: 1 }),
+    ).toBe(syncMessages[issue]);
+  }
+  expect(syncLabel([{ recovering: true }], null, 0)).toBe(
+    "Восстанавливаем соединение…",
+  );
+  expect(
+    syncLabel(
+      [{ recovering: true, progress: { loaded: 0, total: 1 } }],
+      null,
+      0,
+    ),
+  ).toBe("Синхронизация… 0/1");
+});
+
+it("backs off before the regular interval without moving that interval", () => {
+  const start = Date.now();
+  let attempt = 1;
+  let due = retryAt(attempt, start);
+  const run = vi.fn(() => {
+    due = ++attempt <= 2 ? retryAt(attempt, Date.now()) : Infinity;
+    return true;
+  });
+  const scheduler = startAutoSync(run, () => due);
+  scheduler.check();
+  try {
+    vi.advanceTimersByTime(14_999);
+    expect(run).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(run).toHaveBeenLastCalledWith(false, false);
+    vi.advanceTimersByTime(29_999);
+    expect(run).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(run).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(SYNC_INTERVAL - 45_000);
+    expect(run).toHaveBeenLastCalledWith(true, false);
+    expect(retryAt(25, start)).toBe(start + SYNC_INTERVAL);
+  } finally {
+    scheduler.stop();
+  }
 });
 
 it("checks every five minutes even while the document is hidden", () => {
@@ -63,32 +120,40 @@ it("aggregates only known totals and stays active until the last job completes",
     progress: { loaded: 2, total: 2 },
     outcome: "success" as const,
   };
-  expect(syncLabel([first, {}], false, now, now)).toBe("Синхронизация…");
+  expect(syncLabel([first, {}], now, now)).toBe("Синхронизация…");
   expect(
-    syncLabel([first, { progress: { loaded: 1, total: 23 } }], false, now, now),
+    syncLabel([first, { progress: { loaded: 1, total: 23 } }], now, now),
   ).toBe("Синхронизация… 3/25");
-  expect(
-    syncLabel([{ progress: { loaded: 0, total: 0 } }], false, null, now),
-  ).toBe("Синхронизация…");
+  expect(syncLabel([{ progress: { loaded: 0, total: 0 } }], null, now)).toBe(
+    "Синхронизация…",
+  );
 });
 
 it("uses the real success time and distinguishes partial and total failures", () => {
   const success = new Date(2026, 10, 30, 20, 35).getTime();
   const failed = { outcome: "error" as const };
-  expect(syncLabel([], false, null, success)).toBe("");
-  expect(syncLabel([], false, success, success + JUST_UPDATED - 1)).toBe(
+  expect(syncLabel([], null, success)).toBe("");
+  expect(syncLabel([], success, success + JUST_UPDATED - 1)).toBe(
     "Обновлено только что",
   );
-  expect(syncLabel([], false, success, success + JUST_UPDATED)).toBe(
+  expect(syncLabel([], success, success + JUST_UPDATED)).toBe(
     "Обновлено в 20:35",
   );
-  expect(syncLabel([], false, success, success + 24 * 60 * 60_000)).toBe(
+  expect(syncLabel([], success, success + 24 * 60 * 60_000)).toBe(
     "Обновлено 30.11.2026 в 20:35",
   );
   expect(
-    syncLabel([failed, { outcome: "success" }], true, success, success),
+    syncLabel([failed, { outcome: "success" }], success, success, {
+      online: true,
+      issues: ["server"],
+      accounts: 2,
+    }),
   ).toBe("Не все аккаунты обновлены");
-  expect(syncLabel([failed], true, success, success)).toBe(
-    "Не удалось обновить почту",
-  );
+  expect(
+    syncLabel([failed], success, success, {
+      online: true,
+      issues: ["unknown"],
+      accounts: 1,
+    }),
+  ).toBe("Не удалось обновить почту");
 });

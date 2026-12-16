@@ -332,6 +332,9 @@ small {
 .account-refresh.warning {
   color: #c9a26e;
 }
+.account-refresh.error {
+  color: #ef8e9f;
+}
 .account-refresh[aria-busy="true"] {
   opacity: 1;
   color: #a59ac9;

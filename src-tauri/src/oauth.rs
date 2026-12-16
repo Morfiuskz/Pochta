@@ -196,8 +196,37 @@ fn exchange(provider: &str, c: &Config, fields: &[(&str, &str)], email: &str) ->
         .post(url)
         .form(&request_fields)
         .send()
-        .map_err(|_| "Провайдер не выдал OAuth-токен. Проверьте сеть и повторите попытку.")?;
+        .map_err(|error| {
+            use std::error::Error;
+            if error.is_timeout() {
+                return crate::mail::TIMEOUT_ERROR;
+            }
+            let mut cause = error.source();
+            while let Some(current) = cause {
+                if current.is::<native_tls::Error>() {
+                    return crate::mail::TLS_ERROR;
+                }
+                if let Some(message) = current
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(crate::mail::network_error)
+                {
+                    return message;
+                }
+                cause = current.source();
+            }
+            if error.is_connect() {
+                crate::mail::SERVER
+            } else {
+                "Провайдер не выдал OAuth-токен. Повторите попытку."
+            }
+        })?;
     if !response.status().is_success() {
+        if response.status().is_server_error() || response.status().as_u16() == 429 {
+            return Err(crate::mail::SERVER.into());
+        }
+        if response.status().as_u16() == 408 {
+            return Err(crate::mail::TIMEOUT_ERROR.into());
+        }
         let client_error = response.status().is_client_error();
         let mut body = Vec::new();
         response
@@ -209,6 +238,12 @@ fn exchange(provider: &str, c: &Config, fields: &[(&str, &str)], email: &str) ->
         }
         let oauth: OAuthErrorResponse =
             serde_json::from_slice(&body).map_err(|_| "Провайдер отклонил OAuth token exchange")?;
+        if matches!(
+            oauth.error.as_str(),
+            "temporarily_unavailable" | "server_error"
+        ) {
+            return Err(crate::mail::SERVER.into());
+        }
         if client_error
             && fields.contains(&("grant_type", "refresh_token"))
             && matches!(

@@ -33,6 +33,44 @@ fn account(port: u16) -> Account {
     }
 }
 #[test]
+fn plain_mime_preview_preserves_punctuation_and_unicode() {
+    let raw = "Content-Type: text/plain; charset=UTF-8\r\n\r\n**Привет**,  Оля! 🐈‍⬛\r\n2 * 3 < 7 &amp; 9. [Подробности](https://example.org/a?track=123)";
+    let m = mail::parse(raw.as_bytes(), &account(0), "INBOX", "inbox", 1, 1).unwrap();
+    assert!(m.text.starts_with("**Привет**"));
+    assert_eq!(
+        Summary::from(m).snippet,
+        "Привет, Оля! 🐈‍⬛ 2 * 3 < 7 & 9. Подробности"
+    );
+}
+
+#[test]
+fn html_mime_preview_contains_visible_text_and_link_labels() {
+    let raw = "Content-Type: text/html; charset=UTF-8\r\n\r\n<head><title>Title</title></head><body><style>p{color:red}</style><div style='display: none !important'>Hidden</div><p>За<b>каз</b>&nbsp;готов &#x1F4E6;</p><script>tracking()</script><img src='https://example.org/pixel'><p><a href='https://example.org/123'>Открыть</a> &laquo;заказ&raquo;.</p>";
+    let m = mail::parse(raw.as_bytes(), &account(0), "INBOX", "inbox", 1, 1).unwrap();
+    assert_eq!(Summary::from(m).snippet, "Заказ готов 📦 Открыть «заказ».");
+}
+
+#[test]
+fn multipart_preview_uses_cached_html_instead_of_plain_placeholder() {
+    let raw = "Content-Type: multipart/alternative; boundary=alt\r\n\r\n--alt\r\nContent-Type: text/plain\r\n\r\nPlease use an HTML-capable email client.\r\n--alt\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>R=C3=A9sum=C3=A9 &amp; agenda</p>\r\n--alt--";
+    let mut c = db::open(std::path::Path::new(":memory:")).unwrap();
+    let a = account(0);
+    db::save_account(&mut c, &a).unwrap();
+    let m = mail::parse(raw.as_bytes(), &a, "INBOX", "inbox", 1, 1).unwrap();
+    db::save_message(&c, &m).unwrap();
+    let query = Query {
+        account_id: a.id,
+        folder: "inbox".into(),
+        mailbox: String::new(),
+        filter: String::new(),
+        search: String::new(),
+    };
+    assert_eq!(db::list(&c, query).unwrap()[0].snippet, "Résumé & agenda");
+    assert_eq!(db::message(&c, &m.id).unwrap().text, m.text);
+    assert_eq!(db::message(&c, &m.id).unwrap().html, m.html);
+}
+
+#[test]
 fn imap_sync_flags_delete_and_empty_folder() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let a = account(listener.local_addr().unwrap().port());
